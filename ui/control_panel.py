@@ -1,0 +1,1366 @@
+#!/usr/bin/env python3
+"""Catppuccin Mocha GTK3 + GtkLayerShell Control Center for AGY OpenSpace HQ."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango  # noqa: E402
+import cairo  # noqa: E402
+
+try:
+    gi.require_version("GLibUnix", "2.0")
+    from gi.repository import GLibUnix  # type: ignore  # noqa: E402
+except (ImportError, ValueError):
+    GLibUnix = None
+
+from core.telemetry import (  # noqa: E402
+    RUNTIME_DIR,
+    close_conversation_process,
+    collect_snapshot,
+    compact_conversations,
+    delete_conversation,
+    ensure_runtime_dir,
+    format_relative_time,
+    format_tokens,
+    load_roster,
+    refresh_account_quota,
+    update_state,
+)
+from ui.chat_view import ChatView  # noqa: E402
+
+AGENTIC_BIN = ROOT / "bin" / "agentic"
+
+CSS = b"""
+window {
+    background-color: transparent;
+    color: #cdd6f4;
+    font-family: "JetBrainsMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 12.5px;
+}
+
+.hq-shell {
+    background-color: rgba(24, 24, 37, 0.96);
+    border: 1px solid rgba(137, 180, 250, 0.38);
+    border-radius: 16px;
+}
+
+.hq-header {
+    padding: 12px 14px 8px 14px;
+    border-bottom: 1px solid rgba(69, 71, 90, 0.55);
+}
+
+.hq-title {
+    font-size: 15px;
+    font-weight: bold;
+    color: #cba6f7;
+}
+
+.hq-subtitle {
+    font-size: 11px;
+    color: #a6adc8;
+}
+
+.hq-tabs {
+    padding: 6px 12px;
+    background-color: rgba(17, 17, 27, 0.45);
+    border-bottom: 1px solid rgba(69, 71, 90, 0.45);
+}
+
+button.tab-btn {
+    background-image: none;
+    background-color: transparent;
+    color: #a6adc8;
+    border: 1px solid transparent;
+    border-radius: 99px;
+    padding: 5px 12px;
+    font-weight: 600;
+    font-size: 11.5px;
+    box-shadow: none;
+}
+
+button.tab-btn:hover {
+    background-color: rgba(69, 71, 90, 0.45);
+    color: #cdd6f4;
+}
+
+button.tab-btn.selected {
+    background-color: rgba(203, 166, 247, 0.22);
+    color: #cba6f7;
+    border-color: rgba(203, 166, 247, 0.55);
+}
+
+button.pill-btn {
+    background-image: none;
+    background-color: rgba(49, 50, 68, 0.9);
+    color: #cdd6f4;
+    border: 1px solid rgba(88, 91, 112, 0.6);
+    border-radius: 99px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+button.pill-btn:hover {
+    background-color: rgba(69, 71, 90, 0.95);
+}
+
+button.pill-primary {
+    background-color: rgba(137, 180, 250, 0.22);
+    color: #89b4fa;
+    border-color: rgba(137, 180, 250, 0.55);
+}
+
+button.pill-primary:hover {
+    background-color: #89b4fa;
+    color: #11111b;
+}
+
+button.pill-teal {
+    background-color: rgba(148, 226, 213, 0.16);
+    color: #94e2d5;
+    border-color: rgba(148, 226, 213, 0.45);
+}
+
+button.pill-teal:hover {
+    background-color: #94e2d5;
+    color: #11111b;
+}
+
+button.pill-danger {
+    background-color: rgba(243, 139, 168, 0.14);
+    color: #f38ba8;
+    border-color: rgba(243, 139, 168, 0.45);
+}
+
+button.pill-danger:hover {
+    background-color: #f38ba8;
+    color: #11111b;
+}
+
+button.pill-active-toggle {
+    background-color: rgba(166, 227, 161, 0.22);
+    color: #a6e3a1;
+    border-color: rgba(166, 227, 161, 0.6);
+}
+
+entry {
+    background-color: rgba(17, 17, 27, 0.85);
+    color: #cdd6f4;
+    border: 1px solid rgba(69, 71, 90, 0.8);
+    border-radius: 10px;
+    padding: 6px 10px;
+    caret-color: #89b4fa;
+}
+
+entry:focus {
+    border-color: #89b4fa;
+}
+
+.card {
+    background-color: rgba(30, 30, 46, 0.88);
+    border: 1px solid rgba(69, 71, 90, 0.55);
+    border-radius: 12px;
+    padding: 9px 11px;
+    margin-bottom: 7px;
+}
+
+.card-active {
+    border-color: rgba(166, 227, 161, 0.65);
+    background-color: rgba(28, 38, 36, 0.9);
+}
+
+.card-heavy {
+    border-color: rgba(250, 179, 135, 0.5);
+}
+
+.card-title {
+    font-weight: bold;
+    font-size: 12.5px;
+    color: #cdd6f4;
+}
+
+.card-meta {
+    font-size: 10.5px;
+    color: #a6adc8;
+}
+
+.badge {
+    font-size: 10px;
+    font-weight: bold;
+    border-radius: 99px;
+    padding: 1px 7px;
+    background-color: rgba(69, 71, 90, 0.55);
+    color: #cdd6f4;
+}
+
+.badge-green { background-color: rgba(166, 227, 161, 0.2); color: #a6e3a1; }
+.badge-yellow { background-color: rgba(249, 226, 175, 0.2); color: #f9e2af; }
+.badge-peach { background-color: rgba(250, 179, 135, 0.22); color: #fab387; }
+.badge-red { background-color: rgba(243, 139, 168, 0.2); color: #f38ba8; }
+.badge-blue { background-color: rgba(137, 180, 250, 0.2); color: #89b4fa; }
+.badge-teal { background-color: rgba(148, 226, 213, 0.2); color: #94e2d5; }
+.badge-mauve { background-color: rgba(203, 166, 247, 0.22); color: #cba6f7; }
+
+.section-title {
+    font-weight: bold;
+    font-size: 12px;
+    color: #89b4fa;
+    margin-top: 6px;
+    margin-bottom: 4px;
+}
+
+.footer {
+    padding: 7px 14px;
+    border-top: 1px solid rgba(69, 71, 90, 0.5);
+    background-color: rgba(17, 17, 27, 0.55);
+    font-size: 10.5px;
+    color: #a6adc8;
+}
+
+progressbar trough {
+    background-color: rgba(49, 50, 68, 0.95);
+    border-radius: 99px;
+    min-height: 10px;
+}
+
+progressbar progress {
+    background-color: #94e2d5;
+    border-radius: 99px;
+    min-height: 10px;
+}
+
+scrollbar slider {
+    background-color: rgba(88, 91, 112, 0.6);
+    border-radius: 99px;
+    min-width: 6px;
+}
+
+.chat-header {
+    padding: 6px 8px;
+    background-color: rgba(30, 30, 46, 0.72);
+    border: 1px solid rgba(69, 71, 90, 0.5);
+    border-radius: 12px;
+}
+
+.chat-combo button {
+    background-image: none;
+    background-color: rgba(49, 50, 68, 0.9);
+    color: #cba6f7;
+    border: 1px solid rgba(203, 166, 247, 0.4);
+    border-radius: 99px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: bold;
+}
+
+.bubble-user {
+    background-color: rgba(137, 180, 250, 0.22);
+    border: 1px solid rgba(137, 180, 250, 0.48);
+    border-radius: 14px 14px 4px 14px;
+    padding: 8px 12px;
+    color: #cdd6f4;
+}
+
+.bubble-agent {
+    background-color: rgba(30, 30, 46, 0.94);
+    border: 1px solid rgba(203, 166, 247, 0.32);
+    border-radius: 14px 14px 14px 4px;
+    padding: 8px 12px;
+    color: #cdd6f4;
+}
+
+.bubble-error {
+    background-color: rgba(243, 139, 168, 0.16);
+    border: 1px solid rgba(243, 139, 168, 0.5);
+    border-radius: 10px;
+    padding: 7px 11px;
+    color: #f38ba8;
+}
+
+.bubble-header {
+    font-size: 10.5px;
+    font-weight: bold;
+    color: #cba6f7;
+}
+
+.bubble-tool {
+    font-size: 10px;
+    color: #94e2d5;
+    background-color: rgba(148, 226, 213, 0.1);
+    border-radius: 99px;
+    padding: 2px 9px;
+}
+
+.chat-tabs-bar {
+    padding: 2px 0;
+}
+
+.chat-tab {
+    background-color: rgba(24, 24, 37, 0.85);
+    border: 1px solid rgba(69, 71, 90, 0.65);
+    border-radius: 9px;
+    padding: 1px 4px;
+}
+
+.chat-tab-active {
+    background-color: rgba(137, 180, 250, 0.22);
+    border-color: rgba(137, 180, 250, 0.72);
+}
+
+.chat-tab-running {
+    border-color: rgba(249, 226, 175, 0.75);
+}
+
+.chat-tab-unread {
+    border-color: rgba(166, 227, 161, 0.8);
+}
+
+.chat-tab-btn {
+    background-color: transparent;
+    border: none;
+    color: #cdd6f4;
+    font-size: 10.5px;
+    font-weight: bold;
+    padding: 2px 5px;
+}
+
+.chat-tab-close {
+    background-color: transparent;
+    border: none;
+    color: #a6adc8;
+    font-weight: bold;
+    padding: 0 3px;
+    min-width: 14px;
+    min-height: 14px;
+}
+
+.chat-tab-close:hover {
+    color: #f38ba8;
+    background-color: rgba(243, 139, 168, 0.18);
+    border-radius: 4px;
+}
+
+.attach-bar {
+    padding: 4px 6px;
+    background-color: rgba(24, 24, 37, 0.78);
+    border: 1px solid rgba(137, 180, 250, 0.28);
+    border-radius: 10px;
+}
+
+.attach-chip {
+    background-color: rgba(49, 50, 68, 0.92);
+    border: 1px solid rgba(148, 226, 213, 0.35);
+    border-radius: 8px;
+    padding: 3px 6px;
+    color: #cdd6f4;
+    font-size: 10.5px;
+}
+
+.attach-chip-msg {
+    background-color: rgba(17, 17, 27, 0.55);
+    border: 1px solid rgba(137, 180, 250, 0.35);
+    border-radius: 6px;
+    padding: 2px 6px;
+    color: #89dceb;
+    font-size: 10px;
+}
+
+.attach-remove {
+    background-color: transparent;
+    border: none;
+    color: #f38ba8;
+    font-weight: bold;
+    padding: 0 4px;
+    min-width: 16px;
+    min-height: 16px;
+}
+
+.attach-remove:hover {
+    background-color: rgba(243, 139, 168, 0.22);
+    border-radius: 4px;
+}
+
+.chat-composer {
+    padding: 6px;
+    background-color: rgba(17, 17, 27, 0.65);
+    border: 1px solid rgba(69, 71, 90, 0.65);
+    border-radius: 12px;
+}
+
+.chat-input,
+.chat-input text {
+    background-color: transparent;
+    color: #cdd6f4;
+    caret-color: #89b4fa;
+    font-size: 12.5px;
+}
+
+.chat-hint {
+    font-size: 9.8px;
+    color: #6c7086;
+    padding-left: 4px;
+}
+"""
+
+
+def make_label(text: str, css_class: str = "", xalign: float = 0.0, wrap: bool = False, ellipsize: bool = False) -> Gtk.Label:
+    lbl = Gtk.Label(label=text)
+    lbl.set_xalign(xalign)
+    if wrap:
+        lbl.set_line_wrap(True)
+        lbl.set_max_width_chars(62)
+    if ellipsize:
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    if css_class:
+        for cls in css_class.split():
+            lbl.get_style_context().add_class(cls)
+    return lbl
+
+
+def make_button(text: str, css_class: str = "pill-btn", on_click=None) -> Gtk.Button:
+    btn = Gtk.Button(label=text)
+    for cls in css_class.split():
+        btn.get_style_context().add_class(cls)
+    if on_click:
+        btn.connect("clicked", on_click)
+    return btn
+
+
+class ControlPanel:
+    def __init__(
+        self,
+        initial_tab: str = "conversations",
+        selected_agent: str | None = None,
+        initial_conv_id: str | None = None,
+        initial_prompt: str | None = None,
+    ) -> None:
+        self.roster = load_roster()
+        self.agents_by_id = {a["id"]: a for a in self.roster["agents"]}
+        self.rooms_by_id = {r["id"]: r for r in self.roster["rooms"]}
+        self.snapshot = collect_snapshot()
+        self.current_tab = initial_tab
+        self.selected_agent = selected_agent
+        self.conv_filter = "all"
+        self.search_text = ""
+        self._search_timer: int | None = None
+        self._refresh_inflight = False
+        self.confirm_delete_id: str | None = None
+        self.status_msg = "Prêt • Échap masque sans stopper la tâche"
+        self._quota_refresh_inflight = False
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        self.window = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        self.window.set_title("AGY OpenSpace Control Center")
+        self.window.set_decorated(False)
+        self.window.set_app_paintable(True)
+        screen = self.window.get_screen()
+        rgba_visual = screen.get_rgba_visual() if screen else None
+        if rgba_visual is not None:
+            self.window.set_visual(rgba_visual)
+        self.window.connect("draw", self._on_window_clear)
+        self.window.set_default_size(660, 760)
+        self.window.set_size_request(660, 760)
+
+        GtkLayerShell.init_for_window(self.window)
+        GtkLayerShell.set_layer(self.window, GtkLayerShell.Layer.OVERLAY)
+        GtkLayerShell.set_namespace(self.window, "agy-panel")
+        GtkLayerShell.set_keyboard_mode(self.window, GtkLayerShell.KeyboardMode.ON_DEMAND)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.TOP, True)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.RIGHT, True)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.TOP, 10)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, 12)
+
+        self.window.connect("key-press-event", self._on_key_press)
+        self.window.connect("delete-event", self._on_delete_event)
+        self.window.connect("destroy", lambda *_: Gtk.main_quit())
+
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root_box.get_style_context().add_class("hq-shell")
+        self.window.add(root_box)
+
+        # Header
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        header.get_style_context().add_class("hq-header")
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title_box.pack_start(make_label("󰚩  AGY OpenSpace HQ", "hq-title"), False, False, 0)
+        self.subtitle_lbl = make_label("", "hq-subtitle")
+        title_box.pack_start(self.subtitle_lbl, False, False, 0)
+        header.pack_start(title_box, True, True, 0)
+
+        header.pack_start(
+            make_button("󰐕  Nouveau CEO", "pill-btn pill-primary", self._on_new_ceo),
+            False,
+            False,
+            0,
+        )
+        header.pack_start(make_button("󰅖", "pill-btn", lambda *_: self._hide_panel()), False, False, 0)
+        root_box.pack_start(header, False, False, 0)
+
+        # Tabs
+        tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tabs_bar.get_style_context().add_class("hq-tabs")
+        self.tab_buttons: dict[str, Gtk.Button] = {}
+        for tid, label in [
+            ("chat", "󰒊  Discussion"),
+            ("conversations", "󰭹  Historique"),
+            ("agents", "󰚩  Bureaux"),
+            ("context", "󰘚  Contexte"),
+            ("events", "󰋚  Journal"),
+        ]:
+            btn = make_button(label, "tab-btn", lambda _b, key=tid: self._switch_tab(key))
+            self.tab_buttons[tid] = btn
+            tabs_bar.pack_start(btn, False, False, 0)
+        root_box.pack_start(tabs_bar, False, False, 0)
+
+        # Stack keeps the live ChatView mounted across tab switches (never interrupts streaming!)
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+
+        self.chat_view = ChatView(
+            self.roster,
+            on_status=self._set_status,
+            on_conversation_changed=lambda _cid: GLib.idle_add(lambda: (self._refresh(False) or False)),
+        )
+        self.chat_view.set_margin_top(8)
+        self.chat_view.set_margin_bottom(8)
+        self.chat_view.set_margin_start(12)
+        self.chat_view.set_margin_end(12)
+        self.stack.add_named(self.chat_view, "chat")
+
+        # Main dynamic content inside scroll
+        self.scroll = Gtk.ScrolledWindow()
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.content_box.set_margin_top(10)
+        self.content_box.set_margin_bottom(10)
+        self.content_box.set_margin_start(12)
+        self.content_box.set_margin_end(12)
+        self.scroll.add(self.content_box)
+        self.stack.add_named(self.scroll, "pages")
+        root_box.pack_start(self.stack, True, True, 0)
+
+        # Footer
+        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        footer.get_style_context().add_class("footer")
+        self.footer_lbl = make_label(self.status_msg, "", ellipsize=True)
+        footer.pack_start(self.footer_lbl, True, True, 0)
+        footer.pack_start(make_button("↻", "pill-btn", lambda *_: self._refresh(force_rebuild=True)), False, False, 0)
+        root_box.pack_start(footer, False, False, 0)
+
+        self._render_header()
+        self._update_tab_styles()
+        self._rebuild_content()
+        self.window.show_all()
+
+        if initial_conv_id:
+            conv = next((c for c in self.snapshot["conversations"] if c["id"] == initial_conv_id), None)
+            self.chat_view.open_conversation(
+                initial_conv_id,
+                title=conv["title"] if conv else initial_conv_id[:8],
+                agent_id=(conv.get("agent_id") or selected_agent or "ceo") if conv else (selected_agent or "ceo"),
+            )
+            if initial_prompt:
+                self.chat_view.send_prompt(initial_prompt)
+        elif initial_tab == "chat":
+            self.chat_view.start_new(selected_agent or "ceo", initial_prompt=initial_prompt)
+
+        GLib.timeout_add(3000, self._periodic_refresh)
+        self._refresh_quota_async(force=False)
+
+    def _on_window_clear(self, _widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.restore()
+        return False
+
+    def _on_delete_event(self, _widget: Gtk.Widget, _event: Gdk.Event) -> bool:
+        self._hide_panel()
+        return True
+
+    def _hide_panel(self) -> None:
+        self.window.hide()
+        n_run = self.chat_view.running_count()
+        if n_run > 0:
+            self._set_status(f"{n_run} tâche(s) active(s) en arrière-plan • Super+A pour rouvrir")
+
+    def _show_panel(self) -> None:
+        self.window.show_all()
+        self.window.present()
+        self._refresh(force_rebuild=(self.current_tab != "chat"))
+
+    def apply_ipc_command(self, payload: dict[str, Any]) -> None:
+        action = str(payload.get("action") or "toggle")
+        if action == "toggle":
+            if self.window.get_visible():
+                self._hide_panel()
+            else:
+                self._show_panel()
+            return
+        if action == "show":
+            tab = payload.get("tab") or self.current_tab
+            aid = payload.get("agent")
+            cid = payload.get("conv")
+            prompt = payload.get("prompt")
+            self._show_panel()
+            if cid or aid or prompt:
+                self.current_tab = "chat"
+                self._update_tab_styles()
+                self.stack.set_visible_child_name("chat")
+                if cid:
+                    conv = next((c for c in self.snapshot["conversations"] if c["id"] == cid), None)
+                    self.chat_view.open_conversation(
+                        cid,
+                        title=conv["title"] if conv else cid[:8],
+                        agent_id=(conv.get("agent_id") or aid or "ceo") if conv else (aid or "ceo"),
+                    )
+                    if prompt:
+                        self.chat_view.send_prompt(prompt)
+                else:
+                    self.chat_view.start_new(aid or "ceo", initial_prompt=prompt)
+                return
+            if tab in self.tab_buttons:
+                self._switch_tab(str(tab))
+
+    def _on_key_press(self, _widget: Gtk.Widget, event: Gdk.EventKey) -> bool:
+        if event.keyval == Gdk.KEY_Escape:
+            self._hide_panel()
+            return True
+        return False
+
+    def _set_status(self, msg: str) -> None:
+        self.status_msg = msg
+        self.footer_lbl.set_text(msg)
+
+    def _render_header(self) -> None:
+        s = self.snapshot
+        ctx = s["context"]
+        mode = "Simulation" if s.get("demo_mode") else "Direct"
+        self.subtitle_lbl.set_text(
+            f"{s['active_conversation_count']} active(s) / {s['conversation_count']} conv. • "
+            f"{s['total_size_mb']} MB • Contexte : {ctx['health_label']} • {mode}"
+        )
+
+    def _update_tab_styles(self) -> None:
+        for tid, btn in self.tab_buttons.items():
+            ctx = btn.get_style_context()
+            if tid == self.current_tab:
+                ctx.add_class("selected")
+            else:
+                ctx.remove_class("selected")
+
+    def _switch_tab(self, tab_id: str) -> None:
+        self.current_tab = tab_id
+        self.confirm_delete_id = None
+        self._update_tab_styles()
+        self._rebuild_content()
+
+    def _clear_content(self) -> None:
+        for child in self.content_box.get_children():
+            self.content_box.remove(child)
+
+    def _rebuild_content(self) -> None:
+        if self.current_tab == "chat":
+            self.stack.set_visible_child_name("chat")
+            return
+        self.stack.set_visible_child_name("pages")
+        self._clear_content()
+        if self.current_tab == "conversations":
+            self._build_conversations_tab()
+        elif self.current_tab == "agents":
+            self._build_agents_tab()
+        elif self.current_tab == "context":
+            self._build_context_tab()
+        else:
+            self._build_events_tab()
+        self.content_box.show_all()
+
+    def _refresh(self, force_rebuild: bool = False) -> None:
+        self.snapshot = collect_snapshot()
+        self._render_header()
+        if force_rebuild:
+            self._rebuild_content()
+
+    def _periodic_refresh(self) -> bool:
+        if not self.window.get_visible() or self._refresh_inflight:
+            return True
+        self._refresh_inflight = True
+        def _worker() -> None:
+            snap = None
+            try:
+                snap = collect_snapshot()
+            except Exception:
+                pass
+            GLib.idle_add(self._apply_periodic_refresh, snap)
+        threading.Thread(target=_worker, daemon=True).start()
+        return True
+
+    def _apply_periodic_refresh(self, snap: dict[str, Any] | None) -> bool:
+        self._refresh_inflight = False
+        if snap is not None:
+            self.snapshot = snap
+            self._render_header()
+        focus = self.window.get_focus()
+        if not isinstance(focus, Gtk.Entry) and self.current_tab in ("context", "events"):
+            self._rebuild_content()
+        return False
+
+    def _run_bg(self, fn, on_done) -> None:
+        def _worker() -> None:
+            res = fn()
+            GLib.idle_add(on_done, res)
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # ─── TAB 1 : CONVERSATIONS ──────────────────────────────────────────────
+    def _build_conversations_tab(self) -> None:
+        # Search bar
+        search = Gtk.SearchEntry()
+        search.set_placeholder_text("Rechercher une conversation (titre, ID, agent)…")
+        search.set_text(self.search_text)
+        search.connect("search-changed", self._on_search_changed)
+        self.content_box.pack_start(search, False, False, 0)
+
+        # Filter pills
+        fbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        s = self.snapshot
+        for fid, lbl in [
+            ("all", f"Toutes ({s['conversation_count']})"),
+            ("active", f"Actives ({s['active_conversation_count']})"),
+            ("idle", "En veille"),
+            ("heavy", f"Lourdes ({s['heavy_count']})"),
+        ]:
+            cls = "pill-btn pill-primary" if self.conv_filter == fid else "pill-btn"
+            fbox.pack_start(make_button(lbl, cls, lambda _b, key=fid: self._set_filter(key)), False, False, 0)
+        self.content_box.pack_start(fbox, False, False, 2)
+
+        q = self.search_text.strip().lower()
+        convs = []
+        for c in s["conversations"]:
+            if self.conv_filter == "active" and not c["is_active"]:
+                continue
+            if self.conv_filter == "idle" and c["is_active"]:
+                continue
+            if self.conv_filter == "heavy" and c["size_mb"] < 10.0:
+                continue
+            if q and q not in c["title"].lower() and q not in c["id"].lower() and q not in c["agent_id"].lower():
+                continue
+            convs.append(c)
+
+        if not convs:
+            self.content_box.pack_start(
+                make_label("Aucune conversation ne correspond à ce filtre.", "card-meta", xalign=0.5),
+                False,
+                False,
+                20,
+            )
+            return
+
+        for c in convs:
+            self.content_box.pack_start(self._build_conv_card(c), False, False, 0)
+
+    def _build_conv_card(self, c: dict[str, Any]) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        ctx = card.get_style_context()
+        ctx.add_class("card")
+        if c["is_active"]:
+            ctx.add_class("card-active")
+        elif c["size_mb"] >= 10.0:
+            ctx.add_class("card-heavy")
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        dot = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= 10.0 else "○")
+        dot_cls = "badge badge-green" if c["is_active"] else ("badge badge-peach" if c["size_mb"] >= 10.0 else "badge")
+        top.pack_start(make_label(dot, dot_cls), False, False, 0)
+        top.pack_start(make_label(c["title"], "card-title", ellipsize=True), True, True, 0)
+        top.pack_start(make_label(f"{c['size_mb']:.1f} MB", "badge badge-yellow" if c["size_mb"] >= 25 else "badge"), False, False, 0)
+        card.pack_start(top, False, False, 0)
+
+        meta_parts = [c["modified_rel"], f"{c['step_count']} étapes", f"ID {c['id'][:8]}"]
+        if c["agent_id"]:
+            meta_parts.append(f"Agent: {c['agent_id']}")
+        if c["is_active"]:
+            meta_parts.append("En cours")
+        card.pack_start(make_label("  •  ".join(meta_parts), "card-meta", ellipsize=True), False, False, 0)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        is_live_here = self.chat_view.is_conv_running(c["id"])
+        resume_lbl = "󰒊  Revenir (en cours)" if is_live_here else "󰐊  Reprendre"
+        actions.pack_start(
+            make_button(resume_lbl, "pill-btn pill-primary", lambda _b, item=c: self._on_resume(item)),
+            False,
+            False,
+            0,
+        )
+        if not c["is_active"]:
+            actions.pack_start(
+                make_button("󰆦  Compacter", "pill-btn pill-teal", lambda _b, item=c: self._on_compact_one(item)),
+                False,
+                False,
+                0,
+            )
+        if c["has_process"]:
+            actions.pack_start(
+                make_button("󰅖  Fermer", "pill-btn pill-danger", lambda _b, item=c: self._on_close_conv(item)),
+                False,
+                False,
+                0,
+            )
+        spacer = Gtk.Label()
+        actions.pack_start(spacer, True, True, 0)
+
+        if not c["is_active"]:
+            del_lbl = "Confirmer ?" if self.confirm_delete_id == c["id"] else "󰩺"
+            actions.pack_start(
+                make_button(del_lbl, "pill-btn pill-danger", lambda _b, item=c: self._on_delete_conv(item)),
+                False,
+                False,
+                0,
+            )
+        card.pack_start(actions, False, False, 0)
+        return card
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self.search_text = entry.get_text()
+        if self._search_timer is not None:
+            GLib.source_remove(self._search_timer)
+        self._search_timer = GLib.timeout_add(90, self._flush_search)
+
+    def _flush_search(self) -> bool:
+        self._search_timer = None
+        self._rebuild_content()
+        GLib.idle_add(self._focus_search_end)
+        return False
+
+    def _focus_search_end(self) -> bool:
+        children = self.content_box.get_children()
+        if children and isinstance(children[0], Gtk.SearchEntry):
+            children[0].grab_focus()
+            children[0].set_position(-1)
+        return False
+
+    def _set_filter(self, fid: str) -> None:
+        self.conv_filter = fid
+        self._rebuild_content()
+
+    def _on_new_ceo(self, _btn: Gtk.Button) -> None:
+        self.current_tab = "chat"
+        self._update_tab_styles()
+        self.stack.set_visible_child_name("chat")
+        self.chat_view.start_new("ceo")
+
+    def _on_resume(self, conv: dict[str, Any]) -> None:
+        self.current_tab = "chat"
+        self._update_tab_styles()
+        self.stack.set_visible_child_name("chat")
+        self.chat_view.open_conversation(conv["id"], conv["title"], conv.get("agent_id") or "ceo")
+
+    def _on_close_conv(self, conv: dict[str, Any]) -> None:
+        ok, msg = close_conversation_process(conv["id"])
+        self._set_status(msg)
+        self._refresh(force_rebuild=True)
+
+    def _on_compact_one(self, conv: dict[str, Any]) -> None:
+        self._set_status(f"Compaction de {conv['id'][:8]} en cours…")
+        def _done(res: tuple[bool, str]) -> bool:
+            ok, msg = res
+            self._set_status(f"Compaction OK : {conv['id'][:8]}" if ok else f"Erreur : {msg[:60]}")
+            self._refresh(force_rebuild=True)
+            return False
+        self._run_bg(lambda: compact_conversations(conv["id"]), _done)
+
+    def _on_delete_conv(self, conv: dict[str, Any]) -> None:
+        if self.confirm_delete_id != conv["id"]:
+            self.confirm_delete_id = conv["id"]
+            self._set_status(f"Cliquez à nouveau sur 'Confirmer ?' pour supprimer {conv['id'][:8]}.")
+            self._rebuild_content()
+            return
+        self.confirm_delete_id = None
+        self._set_status(f"Suppression de {conv['id'][:8]}…")
+        def _done(res: tuple[bool, str]) -> bool:
+            ok, msg = res
+            self._set_status(f"Supprimée : {conv['id'][:8]}" if ok else f"Refusé : {msg[:95]}")
+            self._refresh(force_rebuild=True)
+            return False
+        self._run_bg(lambda: delete_conversation(conv["id"]), _done)
+
+    # ─── TAB 2 : AGENTS & BUREAUX ───────────────────────────────────────────
+    def _build_agents_tab(self) -> None:
+        if self.selected_agent and self.selected_agent in self.agents_by_id:
+            self.content_box.pack_start(self._build_agent_detail(self.agents_by_id[self.selected_agent]), False, False, 0)
+
+        for room in self.roster["rooms"]:
+            self.content_box.pack_start(make_label(f"{room['icon']}  {room['name']} — {room['subtitle']}", "section-title"), False, False, 0)
+            for agent in self.roster["agents"]:
+                if agent["room"] != room["id"]:
+                    continue
+                self.content_box.pack_start(self._build_agent_row(agent), False, False, 0)
+
+    def _build_agent_detail(self, agent: dict[str, Any]) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.get_style_context().add_class("card")
+        box.get_style_context().add_class("card-active")
+
+        st = self.snapshot["agents"].get(agent["id"], {"status": "idle", "task": ""})
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        top.pack_start(make_label(f"󰚩  {agent['name']}  •  {agent['role']}", "card-title"), True, True, 0)
+        top.pack_start(make_label(agent["model"], "badge badge-mauve"), False, False, 0)
+        top.pack_start(make_label(st.get("status", "idle"), "badge badge-teal"), False, False, 0)
+        box.pack_start(top, False, False, 0)
+
+        box.pack_start(make_label(f"« {agent['motto']} »", "card-meta", wrap=True), False, False, 0)
+        box.pack_start(make_label(agent["personality"], "card-meta", wrap=True), False, False, 0)
+        box.pack_start(make_label(f"Mission : {agent['mission']}", "", wrap=True), False, False, 0)
+
+        rev = ", ".join(agent.get("reviews") or []) or "—"
+        rev_by = ", ".join(agent.get("reviewed_by") or []) or "—"
+        sup = agent.get("reports_to") or "Utilisateur"
+        subs = ", ".join(agent.get("delegates_to") or []) or "Exécution directe"
+        box.pack_start(make_label(f"Supérieur : {sup}   •   Pilote : {subs}", "card-meta", wrap=True), False, False, 0)
+        box.pack_start(make_label(f"Défie : {rev}   •   Relu par : {rev_by}", "card-meta", wrap=True), False, False, 0)
+
+        prompt_entry = Gtk.Entry()
+        prompt_entry.set_placeholder_text(f"Brief rapide pour {agent['name'].split()[0]} (optionnel)…")
+        box.pack_start(prompt_entry, False, False, 0)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.pack_start(
+            make_button(
+                f"󰐊  Lancer {agent['name'].split()[0]}",
+                "pill-btn pill-primary",
+                lambda _b, aid=agent["id"], ent=prompt_entry: self._on_launch_agent(aid, ent.get_text()),
+            ),
+            False,
+            False,
+            0,
+        )
+        row.pack_start(
+            make_button("󰚩  Demander au CEO", "pill-btn pill-teal", lambda _b, ent=prompt_entry: self._on_launch_agent("ceo", ent.get_text())),
+            False,
+            False,
+            0,
+        )
+        box.pack_start(row, False, False, 0)
+        return box
+
+    def _build_agent_row(self, agent: dict[str, Any]) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.get_style_context().add_class("card")
+        st = self.snapshot["agents"].get(agent["id"], {"status": "idle", "task": ""})
+        status = st.get("status", "idle")
+        b_cls = {
+            "working": "badge badge-green",
+            "reviewing": "badge badge-red",
+            "thinking": "badge badge-yellow",
+            "done": "badge badge-teal",
+        }.get(status, "badge")
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        info.pack_start(make_label(f"{agent['name']}  —  {agent['role']}", "card-title", ellipsize=True), False, False, 0)
+        sub = st.get("task") or f"« {agent['motto']} »"
+        info.pack_start(make_label(sub, "card-meta", ellipsize=True), False, False, 0)
+        card.pack_start(info, True, True, 0)
+
+        card.pack_start(make_label(agent["model"], "badge badge-blue"), False, False, 0)
+        card.pack_start(make_label(status, b_cls), False, False, 0)
+        card.pack_start(
+            make_button("Fiche", "pill-btn", lambda _b, aid=agent["id"]: self._select_agent(aid)),
+            False,
+            False,
+            0,
+        )
+        card.pack_start(
+            make_button("󰐊", "pill-btn pill-primary", lambda _b, aid=agent["id"]: self._on_launch_agent(aid, "")),
+            False,
+            False,
+            0,
+        )
+        return card
+
+    def _select_agent(self, aid: str) -> None:
+        self.selected_agent = aid
+        self._rebuild_content()
+        GLib.idle_add(lambda: self.scroll.get_vadjustment().set_value(0) or False)
+
+    def _on_launch_agent(self, aid: str, prompt: str) -> None:
+        self.current_tab = "chat"
+        self._update_tab_styles()
+        self.stack.set_visible_child_name("chat")
+        self.chat_view.start_new(aid, initial_prompt=prompt.strip() or None)
+
+    # ─── TAB 3 : CONTEXTE & CONTRÔLES ───────────────────────────────────────
+    def _build_context_tab(self) -> None:
+        s = self.snapshot
+        ctx = s["context"]
+
+        health_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        health_card.get_style_context().add_class("card")
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.pack_start(make_label("󰘚  Santé du contexte actif", "card-title"), True, True, 0)
+        h_cls = {"optimal": "badge badge-green", "warm": "badge badge-yellow", "heavy": "badge badge-peach", "critical": "badge badge-red"}.get(ctx["health"], "badge")
+        top.pack_start(make_label(ctx["health_label"], h_cls), False, False, 0)
+        health_card.pack_start(top, False, False, 0)
+
+        health_card.pack_start(make_label(f"Session suivie : {ctx['focus_title']}", "card-meta", ellipsize=True), False, False, 0)
+        pb = Gtk.ProgressBar()
+        pb.set_fraction(max(0.0, min(1.0, float(ctx["saturation_pct"]) / 100.0)))
+        health_card.pack_start(pb, False, False, 2)
+        health_card.pack_start(
+            make_label(
+                f"Prompt : {format_tokens(ctx['total_prompt_tokens'])} / {format_tokens(ctx['ref_window'])} réf. ({ctx['saturation_pct']:.1f}%)   •   "
+                f"Entrée : {format_tokens(ctx['input_tokens'])}   •   Cache : {format_tokens(ctx['cache_read_tokens'])} ({ctx['cache_hit_pct']:.0f}%)",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        health_card.pack_start(
+            make_label(
+                f"Sortie récente : {format_tokens(ctx['output_tokens'])}   •   Étapes : {ctx['step_count']}   •   Modèle : {ctx['model'] or 'auto'}",
+                "card-meta",
+            ),
+            False,
+            False,
+            0,
+        )
+        self.content_box.pack_start(health_card, False, False, 0)
+
+        # Storage & recommendations card
+        rec_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rec_card.get_style_context().add_class("card")
+        rec_card.pack_start(make_label(f"󰋊  Stockage total : {s['total_size_mb']} MB ({s['conversation_count']} conversations)", "card-title"), False, False, 0)
+        tips = []
+        if s["heavy_count"] > 0:
+            tips.append(f"• {s['heavy_count']} conversation(s) inactive(s) ≥ 10 MB : compactez-les pour alléger.")
+        if ctx["cache_hit_pct"] >= 60:
+            tips.append(f"• Excellent taux de cache lecture ({ctx['cache_hit_pct']:.0f}%) : Iris est satisfaite.")
+        if ctx["total_prompt_tokens"] >= 120_000:
+            tips.append("• Contexte chargé : créez une fiche de reprise avec Victor (memory-scribe) et ouvrez une session fraîche.")
+        if not tips:
+            tips.append("• Tout est fluide et optimal pour le moment.")
+        for tip in tips:
+            rec_card.pack_start(make_label(tip, "card-meta", wrap=True), False, False, 0)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.pack_start(make_button("󰍉  Aperçu compaction", "pill-btn", lambda *_: self._on_compact_all(dry_run=True)), False, False, 0)
+        row.pack_start(make_button("󰆦  Compacter inactives", "pill-btn pill-teal", lambda *_: self._on_compact_all(dry_run=False)), False, False, 0)
+        rec_card.pack_start(row, False, False, 2)
+        self.content_box.pack_start(rec_card, False, False, 0)
+
+        # Multi-session usage & official remaining quotas card (Observatoire Usage & Tokens)
+        usage = s.get("usage") or {}
+        quota = usage.get("quota") or {}
+        usage_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        usage_card.get_style_context().add_class("card")
+        utop = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        utop.pack_start(make_label("󰄪  Observatoire Usage & Quotas", "card-title"), True, True, 0)
+        utop.pack_start(make_button("↻ Quotas", "pill-btn", lambda *_: self._refresh_quota_async(force=True)), False, False, 0)
+        usage_card.pack_start(utop, False, False, 0)
+        if quota.get("ok"):
+            for gkey, glabel in [("gemini", "Gemini"), ("third_party", "Claude & GPT")]:
+                grp = quota.get(gkey) or {}
+                if not grp:
+                    continue
+                for wlabel, pkey, rkey in [
+                    (f"{glabel} — 5h", "five_hour_remaining_pct", "five_hour_reset_in"),
+                    (f"{glabel} — Hebdo", "weekly_remaining_pct", "weekly_reset_in"),
+                ]:
+                    pval = grp.get(pkey)
+                    if not isinstance(pval, (int, float)):
+                        continue
+                    rst = str(grp.get(rkey) or "")
+                    row_q = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row_q.pack_start(make_label(wlabel, "card-meta"), True, True, 0)
+                    bcls = "badge badge-green" if pval >= 50 else ("badge badge-yellow" if pval >= 20 else "badge badge-red")
+                    badge_txt = f"{pval:.1f}% restant" + (f"  •  ↻ {rst}" if rst else "")
+                    row_q.pack_start(make_label(badge_txt, bcls), False, False, 0)
+                    usage_card.pack_start(row_q, False, False, 0)
+                    qpb = Gtk.ProgressBar()
+                    qpb.set_fraction(max(0.0, min(1.0, float(pval) / 100.0)))
+                    usage_card.pack_start(qpb, False, False, 1)
+        else:
+            err = str(quota.get("error") or "Chargement des quotas officiels…")
+            usage_card.pack_start(make_label(err, "card-meta", wrap=True), False, False, 0)
+        usage_card.pack_start(
+            make_label(
+                f"7 derniers jours : {format_tokens(int(usage.get('last_7d_tokens', 0)))}   •   "
+                f"Aujourd'hui : {format_tokens(int(usage.get('today_tokens', 0)))}   •   "
+                f"Sessions lues : {int(usage.get('sessions_scanned', 0))}",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        usage_card.pack_start(
+            make_label(
+                f"Entrée : {format_tokens(int(usage.get('total_input_tokens', 0)))}   •   "
+                f"Cache : {format_tokens(int(usage.get('total_cache_read_tokens', 0)))} ({float(usage.get('cache_hit_pct', 0.0)):.1f}%)   •   "
+                f"Sorties : {format_tokens(int(usage.get('total_output_tokens', 0)))}   •   "
+                f"Appels outils : {int(usage.get('total_tool_calls', 0))}",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        rm = usage.get("roster_models") or {}
+        if rm:
+            rm_txt = "  •  ".join(f"{k}: {v}" for k, v in sorted(rm.items()))
+            usage_card.pack_start(make_label(f"Modèles des bureaux : {rm_txt}", "card-meta", wrap=True), False, False, 0)
+        by_model = usage.get("by_model") or {}
+        if by_model:
+            bm_txt = "  •  ".join(
+                f"{m}: {v.get('calls', 0)} appels / {format_tokens(int(v.get('output_tokens', 0)))} out"
+                for m, v in sorted(by_model.items(), key=lambda kv: kv[1].get("calls", 0), reverse=True)[:3]
+            )
+            usage_card.pack_start(make_label(f"Modèles mesurés : {bm_txt}", "card-meta", wrap=True), False, False, 0)
+        urow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        urow.pack_start(
+            make_button(
+                "󰄪  Auditer l'usage (Damien)",
+                "pill-btn",
+                lambda *_: self._open_agent_chat("usage-auditor"),
+            ),
+            False,
+            False,
+            0,
+        )
+        urow.pack_start(
+            make_button(
+                "󰓅  Optimiser les modèles (Inès)",
+                "pill-btn",
+                lambda *_: self._open_agent_chat("model-router"),
+            ),
+            False,
+            False,
+            0,
+        )
+        usage_card.pack_start(urow, False, False, 2)
+        self.content_box.pack_start(usage_card, False, False, 0)
+
+        # Visual Controls Card
+        ctrl_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        ctrl_card.get_style_context().add_class("card")
+        ctrl_card.pack_start(make_label("󰍹  Affichage OpenSpace", "card-title"), False, False, 0)
+
+        wp_on = (RUNTIME_DIR / "wallpaper.pid").is_file()
+        demo_on = bool(s.get("demo_mode", False))
+        auto_cmp_on = bool(s.get("auto_compact", True))
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.pack_start(
+            make_button(
+                "Fond d'écran : ACTIF" if wp_on else "Fond d'écran : MASQUÉ",
+                "pill-btn pill-active-toggle" if wp_on else "pill-btn",
+                self._on_toggle_wallpaper,
+            ),
+            False,
+            False,
+            0,
+        )
+        btn_row.pack_start(
+            make_button(
+                "Mode Démo : ON" if demo_on else "Mode Démo : OFF",
+                "pill-btn pill-active-toggle" if demo_on else "pill-btn",
+                self._on_toggle_demo,
+            ),
+            False,
+            False,
+            0,
+        )
+        btn_row.pack_start(
+            make_button(
+                "Auto-compact : ON" if auto_cmp_on else "Auto-compact : OFF",
+                "pill-btn pill-active-toggle" if auto_cmp_on else "pill-btn",
+                self._on_toggle_auto_compact,
+            ),
+            False,
+            False,
+            0,
+        )
+        ctrl_card.pack_start(btn_row, False, False, 0)
+        if s.get("last_auto_compact_msg"):
+            ctrl_card.pack_start(
+                make_label(
+                    f"Dernière action auto d'Iris : {s['last_auto_compact_msg']} ({format_relative_time(float(s.get('last_auto_compact_ts', 0)))})",
+                    "card-meta",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+        ctrl_card.pack_start(
+            make_label("Le fond d'écran OpenSpace tourne sur la couche basse Wayland (sous vos fenêtres). En le masquant, votre fond hyprpaper normal réapparaît aussitôt.", "card-meta", wrap=True),
+            False,
+            False,
+            0,
+        )
+        self.content_box.pack_start(ctrl_card, False, False, 0)
+
+    def _refresh_quota_async(self, force: bool = False) -> None:
+        if self._quota_refresh_inflight:
+            return
+        self._quota_refresh_inflight = True
+        if force:
+            self._set_status("Actualisation des quotas (agy usage)…")
+        def _done(res: dict[str, Any]) -> bool:
+            self._quota_refresh_inflight = False
+            self._refresh(force_rebuild=(self.current_tab == "context" and self.window.get_visible()))
+            if force:
+                if res.get("ok"):
+                    self._set_status("Quotas 5h et hebdo mis à jour.")
+                else:
+                    self._set_status(str(res.get("error") or "Erreur quotas"))
+            return False
+        self._run_bg(lambda: refresh_account_quota(force=force), _done)
+
+    def _open_agent_chat(self, agent_id: str) -> None:
+        self.current_tab = "chat"
+        self._update_tab_styles()
+        self.stack.set_visible_child_name("chat")
+        self.chat_view.start_new(agent_id)
+
+    def _on_compact_all(self, dry_run: bool) -> None:
+        self._set_status("Analyse de compaction…" if dry_run else "Compaction des conversations inactives…")
+        def _done(res: tuple[bool, str]) -> bool:
+            ok, msg = res
+            short = msg.replace("\n", " | ")[:85]
+            self._set_status(short if ok else f"Erreur : {short}")
+            self._refresh(force_rebuild=True)
+            return False
+        self._run_bg(lambda: compact_conversations(None, dry_run=dry_run), _done)
+
+    def _on_toggle_wallpaper(self, _btn: Gtk.Button) -> None:
+        subprocess.run([sys.executable, str(AGENTIC_BIN), "wallpaper", "toggle"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.25)
+        self._refresh(force_rebuild=True)
+        self._set_status("Fond d'écran OpenSpace basculé.")
+
+    def _on_toggle_demo(self, _btn: Gtk.Button) -> None:
+        cur = bool(self.snapshot.get("demo_mode", False))
+        update_state(lambda s: s.__setitem__("demo_mode", not cur))
+        self._refresh(force_rebuild=True)
+        self._set_status("Mode Démo activé." if not cur else "Mode Démo désactivé (télémétrie réelle).")
+
+    def _on_toggle_auto_compact(self, _btn: Gtk.Button) -> None:
+        cur = bool(self.snapshot.get("auto_compact", True))
+        update_state(lambda s: s.__setitem__("auto_compact", not cur))
+        self._refresh(force_rebuild=True)
+        self._set_status("Auto-compaction Iris activée." if not cur else "Auto-compaction Iris désactivée.")
+
+    # ─── TAB 4 : JOURNAL ────────────────────────────────────────────────────
+    def _build_events_tab(self) -> None:
+        events = self.snapshot.get("events", [])
+        if not events:
+            self.content_box.pack_start(
+                make_label("Aucun événement live enregistré pour l'instant.\nLancez une session CEO ou activez le mode Démo pour voir les flux.", "card-meta", xalign=0.5, wrap=True),
+                False,
+                False,
+                20,
+            )
+            return
+        for ev in events:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            card.get_style_context().add_class("card")
+            kind = str(ev.get("kind") or "tool")
+            b_cls = {"review": "badge badge-red", "context": "badge badge-teal", "dispatch": "badge badge-mauve", "stop": "badge badge-green"}.get(kind, "badge badge-blue")
+            src_name = self.agents_by_id.get(ev.get("from", ""), {}).get("name", str(ev.get("from", "?"))).split()[0]
+            dst_name = self.agents_by_id.get(ev.get("to", ""), {}).get("name", str(ev.get("to", "?"))).split()[0]
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            top.pack_start(make_label(kind.upper(), b_cls), False, False, 0)
+            top.pack_start(make_label(f"{src_name} → {dst_name}", "card-title"), True, True, 0)
+            top.pack_start(make_label(format_relative_time(float(ev.get("ts", 0))), "card-meta"), False, False, 0)
+            card.pack_start(top, False, False, 0)
+            card.pack_start(make_label(str(ev.get("label") or ""), "card-meta", ellipsize=True), False, False, 0)
+            self.content_box.pack_start(card, False, False, 0)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tab", default="conversations", choices=["chat", "conversations", "agents", "context", "events"])
+    parser.add_argument("--agent", default=None)
+    parser.add_argument("--conv", default=None)
+    parser.add_argument("--prompt", default=None)
+    args = parser.parse_args()
+
+    ensure_runtime_dir()
+    pid_file = RUNTIME_DIR / "panel.pid"
+    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+
+    panel = ControlPanel(
+        initial_tab=args.tab,
+        selected_agent=args.agent,
+        initial_conv_id=args.conv,
+        initial_prompt=args.prompt,
+    )
+
+    cmd_file = RUNTIME_DIR / "panel_cmd.json"
+
+    def _shutdown(*_args) -> None:
+        panel.chat_view.shutdown()
+        pid_file.unlink(missing_ok=True)
+        cmd_file.unlink(missing_ok=True)
+        Gtk.main_quit()
+
+    def _handle_ipc(*_args) -> bool:
+        payload: dict[str, Any] = {"action": "toggle"}
+        try:
+            if cmd_file.is_file():
+                loaded = json.loads(cmd_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    payload = loaded
+                cmd_file.unlink(missing_ok=True)
+        except (OSError, json.JSONDecodeError):
+            pass
+        if payload.get("action") == "quit":
+            _shutdown()
+            return False
+        GLib.idle_add(lambda p=payload: (panel.apply_ipc_command(p) or False))
+        return True
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+    if GLibUnix is not None:
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (_shutdown() or False))
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, _handle_ipc)
+    else:
+        signal.signal(signal.SIGUSR1, _handle_ipc)
+    try:
+        Gtk.main()
+    finally:
+        pid_file.unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,784 @@
+{
+  "version": 1,
+  "title": "AGY OpenSpace HQ",
+  "canvas": {
+    "width": 1920,
+    "height": 1200,
+    "top_safe": 58
+  },
+  "palette": {
+    "bg": "#11111b",
+    "floor": "#181825",
+    "floor_alt": "#1e1e2e",
+    "corridor": "#161622",
+    "wall": "#313244",
+    "wall_light": "#45475a",
+    "wood": "#5c4338",
+    "wood_top": "#705344",
+    "wood_dark": "#423029",
+    "text": "#cdd6f4",
+    "subtext": "#a6adc8",
+    "muted": "#6c7086",
+    "blue": "#89b4fa",
+    "sapphire": "#74c7ec",
+    "sky": "#89dceb",
+    "teal": "#94e2d5",
+    "green": "#a6e3a1",
+    "yellow": "#f9e2af",
+    "peach": "#fab387",
+    "red": "#f38ba8",
+    "mauve": "#cba6f7",
+    "pink": "#f5c2e7",
+    "lavender": "#b4befe"
+  },
+  "rooms": [
+    {
+      "id": "prompt_lab",
+      "name": "Bureau Reformulation",
+      "short": "Cadrage",
+      "subtitle": "Clarifie & simplifie la demande",
+      "icon": "󰏫",
+      "accent": "#f9e2af",
+      "rug": "#2a2722",
+      "rect": [
+        42,
+        76,
+        560,
+        310
+      ],
+      "door": [
+        602,
+        232
+      ],
+      "prop": "whiteboard"
+    },
+    {
+      "id": "ceo_office",
+      "name": "Direction Générale (CEO)",
+      "short": "CEO",
+      "subtitle": "Orchestration & arbitrage final",
+      "icon": "󰚩",
+      "accent": "#cba6f7",
+      "rug": "#252036",
+      "rect": [
+        662,
+        76,
+        596,
+        310
+      ],
+      "door": [
+        960,
+        386
+      ],
+      "prop": "exec_table"
+    },
+    {
+      "id": "research_lab",
+      "name": "Recherche & Architecture",
+      "short": "Archi",
+      "subtitle": "Exploration factuelle & design",
+      "icon": "󰍉",
+      "accent": "#89dceb",
+      "rug": "#1a2830",
+      "rect": [
+        1318,
+        76,
+        560,
+        310
+      ],
+      "door": [
+        1318,
+        232
+      ],
+      "prop": "bookshelf"
+    },
+    {
+      "id": "dev_core",
+      "name": "Bureau Développement",
+      "short": "Dev",
+      "subtitle": "Backend, UI & Infrastructure",
+      "icon": "󰅬",
+      "accent": "#89b4fa",
+      "rug": "#1b2234",
+      "rect": [
+        42,
+        446,
+        860,
+        350
+      ],
+      "door": [
+        902,
+        621
+      ],
+      "prop": "server_corner"
+    },
+    {
+      "id": "review_arena",
+      "name": "Revue Critique & QA",
+      "short": "Revue & QA",
+      "subtitle": "Contre-analyse & preuves",
+      "icon": "󰒃",
+      "accent": "#f38ba8",
+      "rug": "#2e1f27",
+      "rect": [
+        1018,
+        446,
+        860,
+        350
+      ],
+      "door": [
+        1018,
+        621
+      ],
+      "prop": "round_table"
+    },
+    {
+      "id": "context_ops",
+      "name": "Centre Contexte & Mémoire",
+      "short": "Contexte",
+      "subtitle": "Tokens, cache & compaction",
+      "icon": "󰘚",
+      "accent": "#94e2d5",
+      "rug": "#182928",
+      "rect": [
+        42,
+        856,
+        1080,
+        302
+      ],
+      "door": [
+        582,
+        856
+      ],
+      "prop": "telemetry_wall"
+    },
+    {
+      "id": "usage_obs",
+      "name": "Observatoire Usage & Tokens",
+      "short": "Usage",
+      "subtitle": "Consommation globale & routage modèles",
+      "icon": "󰄪",
+      "accent": "#fab387",
+      "rug": "#2a221c",
+      "rect": [
+        1182,
+        856,
+        696,
+        302
+      ],
+      "door": [
+        1182,
+        1007
+      ],
+      "prop": "usage_console"
+    }
+  ],
+  "agents": [
+    {
+      "id": "ceo",
+      "name": "Aria Vance",
+      "role": "CEO & Orchestratrice",
+      "short_role": "CEO",
+      "room": "ceo_office",
+      "model": "pro",
+      "color": "#cba6f7",
+      "hair": "#2c2238",
+      "skin": "#f0c8a8",
+      "accessory": "crown_pin",
+      "personality": "Stratège calme, exigeante et pragmatique. Allergique au blabla, elle exige un brief clair et un contre-avis avant de livrer.",
+      "motto": "Un bon plan passe d'abord au crible.",
+      "mission": "Point d'entrée unique : reçoit la demande, la fait reformuler si besoin, répartit le travail aux sous-bureaux en parallèle et valide la synthèse finale.",
+      "reviews": [],
+      "reviewed_by": [
+        "devil-advocate",
+        "context-optimizer",
+        "usage-auditor"
+      ],
+      "desk": [
+        960,
+        210
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "run_command",
+        "invoke_subagent",
+        "send_message",
+        "manage_subagents",
+        "update_steps",
+        "ask_question"
+      ],
+      "reports_to": "utilisateur",
+      "delegates_to": [
+        "prompt-refiner",
+        "systems-architect",
+        "dev-builder",
+        "dev-ui",
+        "dev-ops",
+        "devil-advocate",
+        "context-optimizer",
+        "usage-auditor"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "prompt-refiner",
+      "name": "Solène Mercier",
+      "role": "Architecte de Demandes",
+      "short_role": "Cadrage",
+      "room": "prompt_lab",
+      "model": "flash",
+      "color": "#f9e2af",
+      "hair": "#7c4a2d",
+      "skin": "#f3d1b7",
+      "accessory": "glasses",
+      "personality": "Curieuse, empathique mais chirurgicale. Transforme une idée brute en cahier des charges net et mesurable.",
+      "motto": "Mieux formuler, c'est déjà résoudre moitié du problème.",
+      "mission": "Reformule la demande utilisateur en objectif précis, contraintes explicites, hors-périmètre et critères de réussite vérifiables.",
+      "reviews": [],
+      "reviewed_by": [
+        "scope-guardian",
+        "model-router"
+      ],
+      "desk": [
+        205,
+        225
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "send_message",
+        "invoke_subagent"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [
+        "scope-guardian"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "scope-guardian",
+      "name": "Théo Moreau",
+      "role": "Anti-Sur-Ingénierie",
+      "short_role": "Périmètre",
+      "room": "prompt_lab",
+      "model": "flash",
+      "color": "#fab387",
+      "hair": "#3c3028",
+      "skin": "#e8bc9a",
+      "accessory": "cap",
+      "personality": "Minimaliste assumé, un brin taquin face aux usines à gaz. Coupe tout ce qui n'est pas essentiel.",
+      "motto": "Est-ce vraiment nécessaire pour livrer ?",
+      "mission": "Challenge les reformulations de Solène et les plans du CEO pour supprimer le superflu et garder l'architecture la plus simple qui marche.",
+      "reviews": [
+        "prompt-refiner",
+        "systems-architect"
+      ],
+      "reviewed_by": [
+        "ceo"
+      ],
+      "desk": [
+        435,
+        225
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "send_message"
+      ],
+      "reports_to": "prompt-refiner",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "scout-researcher",
+      "name": "Kael Laurent",
+      "role": "Éclaireur Code & Docs",
+      "short_role": "Recherche",
+      "room": "research_lab",
+      "model": "flash",
+      "color": "#89dceb",
+      "hair": "#253042",
+      "skin": "#e7bfa0",
+      "accessory": "headphones",
+      "personality": "Détective méthodique obsédé par les faits vérifiés. Ne devine jamais un chemin ou une API.",
+      "motto": "Je vérifie dans la source, pas de suppositions.",
+      "mission": "Cartographie le dépôt, lit les fichiers clés, recherche la documentation officielle et renvoie des constats sourcé et concis.",
+      "reviews": [],
+      "reviewed_by": [
+        "devil-advocate"
+      ],
+      "desk": [
+        1475,
+        225
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "search_web",
+        "run_command",
+        "send_message"
+      ],
+      "reports_to": "systems-architect",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "systems-architect",
+      "name": "Noé Bernard",
+      "role": "Architecte Systèmes",
+      "short_role": "Architecte",
+      "room": "research_lab",
+      "model": "pro",
+      "color": "#74c7ec",
+      "hair": "#4a3d35",
+      "skin": "#f0c9ad",
+      "accessory": "glasses",
+      "personality": "Visionnaire posé, pense en contrats d'interface, modularité et compromis durables.",
+      "motto": "Une frontière propre vaut mieux que dix correctifs.",
+      "mission": "Conçoit l'architecture technique et découpe les tâches en lots indépendants respectant les conventions existantes.",
+      "reviews": [
+        "dev-builder",
+        "dev-ui"
+      ],
+      "reviewed_by": [
+        "devil-advocate",
+        "scope-guardian"
+      ],
+      "desk": [
+        1710,
+        225
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "search_web",
+        "send_message",
+        "invoke_subagent"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [
+        "scout-researcher"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "dev-builder",
+      "name": "Léo Takahashi",
+      "role": "Dev Core & CLI",
+      "short_role": "Dev Core",
+      "room": "dev_core",
+      "model": "inherit",
+      "color": "#89b4fa",
+      "hair": "#1f2335",
+      "skin": "#f2cfb1",
+      "accessory": "headphones",
+      "personality": "Bâtisseur rapide et soigné. Aime le code simple, lisible et testable.",
+      "motto": "Des fonctions courtes, claires et sans magie.",
+      "mission": "Implémente la logique métier, scripts, API Python/Node/Bash, automatisations et intégrations de données.",
+      "reviews": [],
+      "reviewed_by": [
+        "devil-advocate",
+        "qa-verifier",
+        "systems-architect"
+      ],
+      "desk": [
+        205,
+        625
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "send_message"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "dev-ui",
+      "name": "Mila Costa",
+      "role": "Dev UI & Visuel",
+      "short_role": "Dev UI",
+      "room": "dev_core",
+      "model": "inherit",
+      "color": "#f5c2e7",
+      "hair": "#5c273b",
+      "skin": "#e6b495",
+      "accessory": "beanie",
+      "personality": "Créative et perfectionniste du pixel. Obsédée par le contraste, la fluidité et la clarté.",
+      "motto": "Si c'est intuitif, on n'a pas besoin de mode d'emploi.",
+      "mission": "Conçoit et code les interfaces GTK3/Waybar/CSS/Cairo/Web, animations, thèmes Catppuccin et ergonomie visuelle.",
+      "reviews": [],
+      "reviewed_by": [
+        "devil-advocate",
+        "qa-verifier"
+      ],
+      "desk": [
+        470,
+        625
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "send_message"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "dev-ops",
+      "name": "Samir Haddad",
+      "role": "Infra, Hyprland & Ops",
+      "short_role": "DevOps",
+      "room": "dev_core",
+      "model": "flash",
+      "color": "#b4befe",
+      "hair": "#242228",
+      "skin": "#d6a481",
+      "accessory": "cap",
+      "personality": "Pragmatique et protecteur des configs. Pense sauvegarde, redémarrage propre et rollback avant tout.",
+      "motto": "Si ça ne redémarre pas proprement, ce n'est pas fini.",
+      "mission": "Gère Hyprland, Waybar, tmux, scripts système, permissions, sauvegardes et déploiement local.",
+      "reviews": [],
+      "reviewed_by": [
+        "devil-advocate",
+        "qa-verifier"
+      ],
+      "desk": [
+        735,
+        625
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "send_message"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "devil-advocate",
+      "name": "Marcus Sterling",
+      "role": "Avocat du Diable",
+      "short_role": "Critique",
+      "room": "review_arena",
+      "model": "pro",
+      "color": "#f38ba8",
+      "hair": "#434656",
+      "skin": "#ecc5aa",
+      "accessory": "glasses",
+      "personality": "Sceptique constructif, direct, impossible à convaincre sans preuve. Repère les failles cachées et hypothèses fragiles.",
+      "motto": "Montre-moi ce qui casse quand ça tourne mal.",
+      "mission": "Remet systématiquement en question les décisions d'architecture, sécurité et code. Émet un verdict APPROUVÉ / À CORRIGER / BLOQUÉ.",
+      "reviews": [
+        "ceo",
+        "systems-architect",
+        "dev-builder",
+        "dev-ui",
+        "dev-ops",
+        "scout-researcher"
+      ],
+      "reviewed_by": [
+        "qa-verifier"
+      ],
+      "desk": [
+        1270,
+        625
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "run_command",
+        "send_message",
+        "invoke_subagent"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [
+        "qa-verifier"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "qa-verifier",
+      "name": "Chloé Dubois",
+      "role": "Tests & Vérification",
+      "short_role": "QA Tests",
+      "room": "review_arena",
+      "model": "flash",
+      "color": "#eba0ac",
+      "hair": "#8b5a3c",
+      "skin": "#f5d4bd",
+      "accessory": "headphones",
+      "personality": "Rigoureuse, factuelle, incorruptible. Ne croit jamais 'ça devrait marcher' sans exécuter la vérification.",
+      "motto": "Sans preuve exécutée, ce n'est qu'une promesse.",
+      "mission": "Exécute tests unitaires, checks syntaxiques, captures visuelles et vérifications d'intégration avant validation finale.",
+      "reviews": [
+        "dev-builder",
+        "dev-ui",
+        "dev-ops",
+        "devil-advocate"
+      ],
+      "reviewed_by": [
+        "ceo"
+      ],
+      "desk": [
+        1625,
+        625
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "run_command",
+        "send_message"
+      ],
+      "reports_to": "devil-advocate",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "context-optimizer",
+      "name": "Iris Chen",
+      "role": "Gardienne du Contexte",
+      "short_role": "Contexte",
+      "room": "context_ops",
+      "model": "flash_lite",
+      "color": "#94e2d5",
+      "hair": "#1b2430",
+      "skin": "#f0c9ad",
+      "accessory": "glasses",
+      "personality": "Économe zen, allergique au bruit et aux tokens gaspillés. Garde chaque fenêtre de contexte légère et affûtée.",
+      "motto": "Moins de bruit, plus d'intelligence utile.",
+      "mission": "Suit les tokens, le cache de lecture et la taille des conversations ; signale quand compacter, résumer ou découper en sous-agents.",
+      "reviews": [
+        "ceo"
+      ],
+      "reviewed_by": [],
+      "desk": [
+        300,
+        1062
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "run_command",
+        "send_message",
+        "invoke_subagent"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [
+        "memory-scribe"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "memory-scribe",
+      "name": "Victor Lefèvre",
+      "role": "Archiviste & Handoff",
+      "short_role": "Mémoire",
+      "room": "context_ops",
+      "model": "flash",
+      "color": "#74c7ec",
+      "hair": "#5e4c41",
+      "skin": "#e9bfa2",
+      "accessory": "tie",
+      "personality": "Ordonné, synthétique, mémoire d'éléphant. Transforme les longues sessions en fiches actionnables.",
+      "motto": "Reprendre une conversation doit prendre cinq secondes.",
+      "mission": "Rédige les résumés de décision, fiches de reprise et notes de contexte pour maintenir la continuité entre sessions.",
+      "reviews": [],
+      "reviewed_by": [
+        "context-optimizer"
+      ],
+      "desk": [
+        835,
+        1062
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "write_file",
+        "send_message"
+      ],
+      "reports_to": "context-optimizer",
+      "delegates_to": [],
+      "autonomous": true
+    },
+    {
+      "id": "usage-auditor",
+      "name": "Damien Morel",
+      "role": "Audit Usage & Coûts",
+      "short_role": "Usage",
+      "room": "usage_obs",
+      "model": "flash",
+      "color": "#fab387",
+      "hair": "#3e322c",
+      "skin": "#edc5a5",
+      "accessory": "glasses",
+      "personality": "Analytique, factuel et mesuré. Traque la dérive réelle de tokens sans brider l'efficacité utile.",
+      "motto": "Ce qu'on ne mesure pas finit toujours par dériver.",
+      "mission": "Supervise la consommation réelle multi-sessions (entrée, cache, sortie, modèles, appels d'outils), repère les pics/gaspillages et pilote model-router.",
+      "reviews": [
+        "ceo"
+      ],
+      "reviewed_by": [],
+      "desk": [
+        1365,
+        1052
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "run_command",
+        "invoke_subagent",
+        "send_message"
+      ],
+      "reports_to": "ceo",
+      "delegates_to": [
+        "model-router"
+      ],
+      "autonomous": true
+    },
+    {
+      "id": "model-router",
+      "name": "Inès Benali",
+      "role": "Routage & Modèles",
+      "short_role": "Routage",
+      "room": "usage_obs",
+      "model": "flash_lite",
+      "color": "#f9e2af",
+      "hair": "#2a1f24",
+      "skin": "#e2ae8c",
+      "accessory": "headphones",
+      "personality": "Pragmatique et ultra-concise. Assigne le juste modèle à la juste tâche sans sacrifier la fiabilité.",
+      "motto": "La puissance brute ne remplace jamais un bon routage.",
+      "mission": "Audite les modèles (pro/flash/flash_lite) et la sobriété des prompts agents pour réduire coût et latence sans perte qualité.",
+      "reviews": [
+        "prompt-refiner"
+      ],
+      "reviewed_by": [
+        "usage-auditor"
+      ],
+      "desk": [
+        1695,
+        1052
+      ],
+      "facing": "down",
+      "tools": [
+        "read_file",
+        "send_message"
+      ],
+      "reports_to": "usage-auditor",
+      "delegates_to": [],
+      "autonomous": true
+    }
+  ],
+  "links": [
+    {
+      "from": "prompt-refiner",
+      "to": "scope-guardian",
+      "kind": "review",
+      "label": "Simplifier"
+    },
+    {
+      "from": "prompt-refiner",
+      "to": "ceo",
+      "kind": "dispatch",
+      "label": "Brief clair"
+    },
+    {
+      "from": "ceo",
+      "to": "scout-researcher",
+      "kind": "dispatch",
+      "label": "Explorer"
+    },
+    {
+      "from": "ceo",
+      "to": "systems-architect",
+      "kind": "dispatch",
+      "label": "Concevoir"
+    },
+    {
+      "from": "ceo",
+      "to": "dev-builder",
+      "kind": "dispatch",
+      "label": "Coder"
+    },
+    {
+      "from": "ceo",
+      "to": "dev-ui",
+      "kind": "dispatch",
+      "label": "Interface"
+    },
+    {
+      "from": "ceo",
+      "to": "dev-ops",
+      "kind": "dispatch",
+      "label": "Infra"
+    },
+    {
+      "from": "dev-builder",
+      "to": "devil-advocate",
+      "kind": "review",
+      "label": "Revue critique"
+    },
+    {
+      "from": "dev-ui",
+      "to": "devil-advocate",
+      "kind": "review",
+      "label": "Revue critique"
+    },
+    {
+      "from": "dev-ops",
+      "to": "qa-verifier",
+      "kind": "review",
+      "label": "Vérification"
+    },
+    {
+      "from": "devil-advocate",
+      "to": "qa-verifier",
+      "kind": "review",
+      "label": "Preuves"
+    },
+    {
+      "from": "ceo",
+      "to": "context-optimizer",
+      "kind": "context",
+      "label": "Audit tokens"
+    },
+    {
+      "from": "context-optimizer",
+      "to": "memory-scribe",
+      "kind": "context",
+      "label": "Compacter"
+    },
+    {
+      "from": "ceo",
+      "to": "usage-auditor",
+      "kind": "context",
+      "label": "Usage global"
+    },
+    {
+      "from": "usage-auditor",
+      "to": "model-router",
+      "kind": "context",
+      "label": "Routage"
+    },
+    {
+      "from": "model-router",
+      "to": "ceo",
+      "kind": "dispatch",
+      "label": "Optimisations"
+    }
+  ]
+}

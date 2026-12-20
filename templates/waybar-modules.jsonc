@@ -1,0 +1,54 @@
+// Ajouter "group/agentic" dans "modules-left" (ou "modules-right") de ~/.config/waybar/config.jsonc
+// Exemple : "modules-left": ["custom/launcher", "group/agentic", "hyprland/workspaces"]
+
+    /* ─── TIROIR AGY OPENSPACE HQ ─── */
+    "group/agentic": {
+        "orientation": "horizontal",
+        "drawer": {
+            "transition-duration": 300,
+            "children-class": "agentic-drawer-child",
+            "transition-left-to-right": true,
+            "click-to-reveal": false
+        },
+        "modules": [
+            "custom/agentic",
+            "custom/agentic-new",
+            "custom/agentic-convs",
+            "custom/agentic-wall",
+            "custom/agentic-ctx"
+        ]
+    },
+    "custom/agentic": {
+        "format": "{}",
+        "exec": "~/.config/waybar/agentic_waybar.sh",
+        "return-type": "json",
+        "interval": 3,
+        "on-click": "~/.local/bin/agentic panel --tab conversations",
+        "on-click-right": "~/.local/bin/agentic wallpaper toggle",
+        "on-click-middle": "~/.local/bin/agentic ceo",
+        "tooltip": true
+    },
+    "custom/agentic-new": {
+        "format": "󰐕",
+        "tooltip": true,
+        "tooltip-format": "Nouvelle session CEO (Aria Vance)",
+        "on-click": "~/.local/bin/agentic ceo"
+    },
+    "custom/agentic-convs": {
+        "format": "󰭹",
+        "tooltip": true,
+        "tooltip-format": "Conversations (reprendre / compacter / fermer)",
+        "on-click": "~/.local/bin/agentic panel --tab conversations --show"
+    },
+    "custom/agentic-wall": {
+        "format": "󰍹",
+        "tooltip": true,
+        "tooltip-format": "Afficher / Masquer le fond d'écran OpenSpace",
+        "on-click": "~/.local/bin/agentic wallpaper toggle"
+    },
+    "custom/agentic-ctx": {
+        "format": "󰘚",
+        "tooltip": true,
+        "tooltip-format": "Contexte & Compaction (Iris)",
+        "on-click": "~/.local/bin/agentic panel --tab context --show"
+    }

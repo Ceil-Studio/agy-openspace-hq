@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""CLI unifié pour piloter le réseau AGY OpenSpace HQ."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.telemetry import (  # noqa: E402
+    RUNTIME_DIR,
+    close_conversation_process,
+    collect_snapshot,
+    compact_conversations,
+    delete_conversation,
+    ensure_runtime_dir,
+    format_tokens,
+    launch_agent,
+    load_roster,
+    maybe_auto_compact,
+    resume_conversation,
+    update_state,
+)
+
+WALLPAPER_SCRIPT = ROOT / "ui" / "openspace_wallpaper.py"
+PANEL_SCRIPT = ROOT / "ui" / "control_panel.py"
+WALLPAPER_PID = RUNTIME_DIR / "wallpaper.pid"
+PANEL_PID = RUNTIME_DIR / "panel.pid"
+PANEL_CMD_PATH = RUNTIME_DIR / "panel_cmd.json"
+
+
+def _read_pid(pid_file: Path) -> int | None:
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def _stop_pid(pid_file: Path) -> bool:
+    pid = _read_pid(pid_file)
+    if not pid:
+        pid_file.unlink(missing_ok=True)
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(15):
+            time.sleep(0.05)
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+        pid_file.unlink(missing_ok=True)
+        return True
+    except OSError:
+        pid_file.unlink(missing_ok=True)
+        return False
+
+
+def _start_daemon(script: Path, pid_file: Path, extra_args: list[str] | None = None) -> int:
+    ensure_runtime_dir()
+    existing = _read_pid(pid_file)
+    if existing:
+        return existing
+    cmd = ["python3", str(script), *(extra_args or [])]
+    log_path = RUNTIME_DIR / f"{script.stem}.log"
+    with log_path.open("ab") as log_fh:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=log_fh,
+            start_new_session=True,
+        )
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
+    return proc.pid
+
+
+def cmd_wallpaper(action: str) -> int:
+    if action == "start":
+        update_state(lambda s: s.__setitem__("wallpaper_enabled", True))
+        pid = _start_daemon(WALLPAPER_SCRIPT, WALLPAPER_PID)
+        print(f"OpenSpace fond d'écran actif (PID {pid})")
+        return 0
+    if action == "stop":
+        update_state(lambda s: s.__setitem__("wallpaper_enabled", False))
+        stopped = _stop_pid(WALLPAPER_PID)
+        print("OpenSpace fond d'écran masqué." if stopped else "OpenSpace était déjà arrêté.")
+        return 0
+    if action == "restart":
+        _stop_pid(WALLPAPER_PID)
+        time.sleep(0.15)
+        update_state(lambda s: s.__setitem__("wallpaper_enabled", True))
+        pid = _start_daemon(WALLPAPER_SCRIPT, WALLPAPER_PID)
+        print(f"OpenSpace relancé (PID {pid})")
+        return 0
+    if action == "toggle":
+        if _read_pid(WALLPAPER_PID):
+            return cmd_wallpaper("stop")
+        return cmd_wallpaper("start")
+    pid = _read_pid(WALLPAPER_PID)
+    print(f"active (PID {pid})" if pid else "inactive")
+    return 0
+
+
+def _send_panel_cmd(payload: dict) -> bool:
+    pid = _read_pid(PANEL_PID)
+    if not pid:
+        return False
+    try:
+        ensure_runtime_dir()
+        tmp = PANEL_CMD_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, PANEL_CMD_PATH)
+        os.kill(pid, signal.SIGUSR1)
+        return True
+    except OSError:
+        return False
+
+
+def cmd_panel(
+    tab: str = "conversations",
+    agent_id: str | None = None,
+    conv_id: str | None = None,
+    prompt: str | None = None,
+    toggle: bool = True,
+    quit_panel: bool = False,
+) -> int:
+    if quit_panel:
+        if _send_panel_cmd({"action": "quit"}):
+            return 0
+        _stop_pid(PANEL_PID)
+        return 0
+    if _read_pid(PANEL_PID):
+        if toggle and not agent_id and not conv_id and not prompt:
+            if _send_panel_cmd({"action": "toggle"}):
+                return 0
+        else:
+            if _send_panel_cmd({"action": "show", "tab": tab, "agent": agent_id, "conv": conv_id, "prompt": prompt}):
+                return 0
+    args = ["--tab", tab]
+    if agent_id:
+        args += ["--agent", agent_id]
+    if conv_id:
+        args += ["--conv", conv_id]
+    if prompt:
+        args += ["--prompt", prompt]
+    _start_daemon(PANEL_SCRIPT, PANEL_PID, args)
+    return 0
+
+
+def cmd_demo(action: str) -> int:
+    snap = collect_snapshot()
+    cur = bool(snap.get("demo_mode", False))
+    target = (not cur) if action == "toggle" else (action == "on")
+    update_state(lambda s: s.__setitem__("demo_mode", target))
+    if target and not _read_pid(WALLPAPER_PID):
+        cmd_wallpaper("start")
+    print("Mode démo OpenSpace : ACTIVÉ" if target else "Mode démo OpenSpace : DÉSACTIVÉ")
+    return 0
+
+
+def cmd_status(as_json: bool = False) -> int:
+    snap = collect_snapshot()
+    if as_json:
+        print(json.dumps(snap, ensure_ascii=False, indent=2))
+        return 0
+    ctx = snap["context"]
+    print(f"=== AGY OpenSpace HQ ===")
+    print(f"Fond d'écran : {'ACTIF' if _read_pid(WALLPAPER_PID) else 'inactif'} | Mode démo : {'ON' if snap['demo_mode'] else 'OFF'}")
+    q = ((snap.get("usage") or {}).get("quota") or {})
+    if q.get("ok"):
+        g = q.get("gemini") or {}
+        tp = q.get("third_party") or {}
+        print(f"Quotas Gemini : 5h {g.get('five_hour_remaining_pct', 0):.1f}% (↻ {g.get('five_hour_reset_in', '—')}) | 7j {g.get('weekly_remaining_pct', 0):.1f}% (↻ {g.get('weekly_reset_in', '—')})")
+        if tp:
+            print(f"Quotas Claude/GPT : 5h {tp.get('five_hour_remaining_pct', 0):.1f}% | 7j {tp.get('weekly_remaining_pct', 0):.1f}%")
+    print(f"Conversations : {snap['conversation_count']} total | {snap['active_conversation_count']} active(s) | {snap['total_size_mb']} MB")
+    print(f"Lourdes (≥10 MB inactives) : {snap['heavy_count']}")
+    print(f"Contexte ({ctx['focus_title'][:40]}) : {format_tokens(ctx['total_prompt_tokens'])} tokens | Cache : {ctx['cache_hit_pct']:.0f}% | Santé : {ctx['health_label']}")
+    print(f"Agents actifs : {snap['active_agent_count']} / {len(load_roster()['agents'])}")
+    return 0
+
+
+def cmd_list() -> int:
+    snap = collect_snapshot()
+    for c in snap["conversations"][:30]:
+        flag = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= 10 else "○")
+        print(f"{flag} {c['id'][:8]}  {c['size_mb']:>5.1f} MB  {c['modified_rel']:<14}  {c['title']}")
+    return 0
+
+
+def cmd_doctor() -> int:
+    roster = load_roster()
+    agent_dir = Path.home() / ".gemini" / "config" / "agents"
+    print(f"Roster : {len(roster['rooms'])} bureaux, {len(roster['agents'])} agents, {len(roster['links'])} liens")
+    missing = [a["id"] for a in roster["agents"] if not (ROOT / "agents" / f"{a['id']}.md").is_file()]
+    print(f"Fiches agents projet : {'OK' if not missing else f'MANQUANTES: {missing}'}")
+    linked = sum(1 for a in roster["agents"] if (agent_dir / f"{a['id']}.md").exists())
+    print(f"Liens globaux ~/.gemini/config/agents : {linked}/{len(roster['agents'])}")
+    hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
+    hooks_ok = hooks_path.is_file() and "hook_handler.py" in hooks_path.read_text(encoding="utf-8", errors="ignore")
+    print(f"Hook télémétrie global : {'OK' if hooks_ok else 'NON INSTALLÉ'}")
+    print(f"Wallpaper PID : {_read_pid(WALLPAPER_PID) or 'arrêté'}")
+    return 0 if not missing else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="agentic", description="Pilotage du réseau AGY OpenSpace HQ")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_ceo = sub.add_parser("ceo", help="Ouvrir Aria Vance (CEO) dans l'interface intégrée")
+    p_ceo.add_argument("prompt", nargs="*", help="Demande initiale optionnelle")
+    p_ceo.add_argument("--tty", action="store_true", help="Ouvrir dans Kitty au lieu de l'interface")
+
+    p_agent = sub.add_parser("agent", help="Ouvrir un agent spécialisé dans l'interface intégrée")
+    p_agent.add_argument("agent_id")
+    p_agent.add_argument("prompt", nargs="*")
+    p_agent.add_argument("--tty", action="store_true", help="Ouvrir dans Kitty au lieu de l'interface")
+
+    p_panel = sub.add_parser("panel", help="Ouvrir/basculer le Centre de contrôle Waybar")
+    p_panel.add_argument("--tab", default="chat", choices=["chat", "conversations", "agents", "context", "events"])
+    p_panel.add_argument("--agent", default=None)
+    p_panel.add_argument("--conv", default=None)
+    p_panel.add_argument("--prompt", default=None)
+    p_panel.add_argument("--show", action="store_true", help="Ouvrir sans basculer")
+    p_panel.add_argument("--quit", action="store_true", help="Fermer complètement le panneau")
+
+    p_wp = sub.add_parser("wallpaper", help="Gérer le fond d'écran OpenSpace")
+    p_wp.add_argument("action", nargs="?", default="toggle", choices=["start", "stop", "restart", "toggle", "status"])
+
+    p_demo = sub.add_parser("demo", help="Activer/couper le mode simulation visuelle")
+    p_demo.add_argument("action", nargs="?", default="toggle", choices=["on", "off", "toggle"])
+
+    p_st = sub.add_parser("status", help="Afficher l'état du réseau")
+    p_st.add_argument("--json", action="store_true")
+
+    sub.add_parser("list", help="Lister les conversations")
+
+    p_res = sub.add_parser("resume", help="Reprendre une conversation dans l'interface intégrée")
+    p_res.add_argument("conv_id")
+    p_res.add_argument("--tty", action="store_true", help="Reprendre dans Kitty au lieu de l'interface")
+
+    p_cls = sub.add_parser("close", help="Fermer proprement le terminal d'une conversation")
+    p_cls.add_argument("conv_id")
+
+    p_cmp = sub.add_parser("compact", help="Compacter une ou toutes les conversations inactives")
+    p_cmp.add_argument("conv_id", nargs="?", default=None)
+    p_cmp.add_argument("--dry-run", action="store_true")
+
+    p_ac = sub.add_parser("auto-compact", help="Gérer l'auto-compaction autonome (Iris)")
+    p_ac.add_argument("action", nargs="?", default="status", choices=["on", "off", "now", "status"])
+
+    p_del = sub.add_parser("delete", help="Supprimer une conversation")
+    p_del.add_argument("conv_id")
+
+    sub.add_parser("doctor", help="Vérifier l'installation")
+
+    args = parser.parse_args()
+    cmd = args.cmd or "panel"
+
+    if cmd == "ceo":
+        prompt = " ".join(args.prompt).strip() or None
+        if args.tty:
+            ok, msg = launch_agent("ceo", prompt)
+            print(msg)
+            return 0 if ok else 1
+        return cmd_panel(tab="chat", agent_id="ceo", prompt=prompt, toggle=False)
+    if cmd == "agent":
+        prompt = " ".join(args.prompt).strip() or None
+        if args.tty:
+            ok, msg = launch_agent(args.agent_id, prompt)
+            print(msg)
+            return 0 if ok else 1
+        return cmd_panel(tab="chat", agent_id=args.agent_id, prompt=prompt, toggle=False)
+    if cmd == "panel":
+        return cmd_panel(tab=args.tab, agent_id=args.agent, conv_id=args.conv, prompt=args.prompt, toggle=not args.show, quit_panel=args.quit)
+    if cmd == "wallpaper":
+        return cmd_wallpaper(args.action)
+    if cmd == "demo":
+        return cmd_demo(args.action)
+    if cmd == "status":
+        return cmd_status(as_json=args.json)
+    if cmd == "list":
+        return cmd_list()
+    if cmd == "resume":
+        if args.tty:
+            ok, msg = resume_conversation(args.conv_id)
+            print(msg)
+            return 0 if ok else 1
+        return cmd_panel(tab="chat", conv_id=args.conv_id, toggle=False)
+    if cmd == "close":
+        ok, msg = close_conversation_process(args.conv_id)
+        print(msg)
+        return 0 if ok else 1
+    if cmd == "compact":
+        ok, msg = compact_conversations(args.conv_id, dry_run=args.dry_run)
+        print(msg)
+        return 0 if ok else 1
+    if cmd == "auto-compact":
+        if args.action == "on":
+            update_state(lambda s: s.__setitem__("auto_compact", True))
+            print("Auto-compaction Iris : ACTIVÉE")
+            return 0
+        if args.action == "off":
+            update_state(lambda s: s.__setitem__("auto_compact", False))
+            print("Auto-compaction Iris : DÉSACTIVÉE")
+            return 0
+        if args.action == "now":
+            ok, msg = maybe_auto_compact(min_cooldown_sec=0.0)
+            print(msg)
+            return 0 if ok else 1
+        snap = collect_snapshot()
+        print(f"Auto-compaction Iris : {'ON' if snap['auto_compact'] else 'OFF'} | Lourdes inactives : {snap['heavy_count']} | Dernière : {snap['last_auto_compact_msg'] or 'aucune'}")
+        return 0
+    if cmd == "delete":
+        ok, msg = delete_conversation(args.conv_id)
+        print(msg)
+        return 0 if ok else 1
+    if cmd == "doctor":
+        return cmd_doctor()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
