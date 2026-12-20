@@ -1,0 +1,45 @@
+[project]
+name = "agy-openspace-hq"
+version = "0.1.0"
+description = "Multi-agent orchestration HQ, isometric Wayland diorama wallpaper, and telemetry control center for Antigravity (agy)"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "Ceil-Studio" },
+]
+dependencies = [
+  "pycairo>=1.24",
+  "PyGObject>=3.44",
+]
+
+[project.urls]
+Repository = "https://github.com/Ceil-Studio/agy-openspace-hq"
+Issues = "https://github.com/Ceil-Studio/agy-openspace-hq/issues"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["."]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"bin/agentic" = ["E402"]
+"core/hook_handler.py" = ["E402"]
+"scripts/export_wallpaper.py" = ["E402"]
+"tests/test_core.py" = ["E402"]
+"ui/*.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+check_untyped_defs = true
+exclude = ["^(docs|templates|agents|systemd)/"]
+
+[[tool.mypy.overrides]]
+module = ["gi", "gi.*", "cairo"]
+ignore_missing_imports = true

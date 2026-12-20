@@ -8,6 +8,7 @@ AGENTS_DST="${HOME}/.gemini/config/agents"
 HOOKS_FILE="${HOME}/.gemini/config/hooks.json"
 LOCAL_BIN="${HOME}/.local/bin"
 WAYBAR_LINK="${HOME}/.config/waybar/agentic_waybar.sh"
+SYSTEMD_UNIT_DST="${HOME}/.config/systemd/user/agy-openspace-wallpaper.service"
 
 DRY_RUN=false
 
@@ -68,6 +69,7 @@ fi
 
 remove_project_symlink "${LOCAL_BIN}/agentic"
 remove_project_symlink "$WAYBAR_LINK"
+remove_project_symlink "$SYSTEMD_UNIT_DST"
 
 if [ -e "$HOOKS_FILE" ] || [ -L "$HOOKS_FILE" ]; then
     hook_res="$(python3 - "$HOOKS_FILE" "$DRY_RUN" <<'PY'

@@ -523,5 +523,506 @@ class TestOpenSpaceIsoLayout(unittest.TestCase):
         self.assertEqual(collisions, [], f"curve collisions: {collisions[:5]}")
 
 
+
+class TestIssue1Fixes(unittest.TestCase):
+    def test_multiprocess_state_and_events_concurrency(self) -> None:
+        import os
+        from core import hook_fast
+
+        workers = 6
+        iters = 35
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["XDG_RUNTIME_DIR"] = tmp
+            env["HOME"] = tmp
+
+            worker_code = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from core import hook_fast\n"
+                "wid = sys.argv[2]\n"
+                "iters = int(sys.argv[3])\n"
+                "pad = 'x' * 720\n"
+                "for i in range(iters):\n"
+                "    def _mut(st, i=i):\n"
+                "        st.setdefault('sessions', {})[f'w-{wid}'] = {'iter': i}\n"
+                "    hook_fast.update_state(_mut)\n"
+                "    hook_fast.append_event({'kind': 'tool', 'from': 'ceo', 'to': 'dev-builder', 'label': f'{wid}-{i}:{pad}'})\n"
+            )
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-c", worker_code, str(ROOT), str(w), str(iters)],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for w in range(workers)
+            ]
+            for proc in procs:
+                out, err = proc.communicate(timeout=20)
+                self.assertEqual(proc.returncode, 0, f"worker failed: {err or out}")
+
+            rdir = Path(tmp) / "agentic"
+            state_path = rdir / "state.json"
+            events_path = rdir / "events.jsonl"
+            self.assertTrue(state_path.is_file())
+            self.assertTrue(events_path.is_file())
+
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(state, dict)
+            self.assertIn("sessions", state)
+
+            raw_lines = [ln for ln in events_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertGreater(len(raw_lines), 0)
+            self.assertLessEqual(len(raw_lines), hook_fast.MAX_EVENTS)
+            for idx, ln in enumerate(raw_lines):
+                obj = json.loads(ln)
+                self.assertIsInstance(obj, dict, f"corrupt line {idx}")
+
+    def test_hook_fast_ast_isolation_and_post_invocation_latency(self) -> None:
+        import ast
+        import os
+        import time
+
+        hook_fast_path = ROOT / "core" / "hook_fast.py"
+        tree = ast.parse(hook_fast_path.read_text(encoding="utf-8"))
+        top_imports: set[str] = set()
+        full_imports: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    full_imports.add(alias.name)
+                    top_imports.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod:
+                    full_imports.add(mod)
+                    top_imports.add(mod.split(".")[0])
+                    for alias in node.names:
+                        full_imports.add(f"{mod}.{alias.name}")
+
+        for forbidden in ("sqlite3", "subprocess", "urllib"):
+            self.assertNotIn(forbidden, top_imports)
+        self.assertNotIn("core.telemetry", full_imports)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["XDG_RUNTIME_DIR"] = tmp
+            env["HOME"] = tmp
+            payload = json.dumps({
+                "hookEventName": "PostInvocation",
+                "conversationId": "11111111-2222-3333-4444-555555555555",
+                "invocationNum": 2,
+                "modelName": "gemini-flash",
+            })
+            latencies_ms: list[float] = []
+            for _ in range(8):
+                t0 = time.perf_counter()
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "core" / "hook_handler.py")],
+                    input=payload,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=5,
+                )
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(json.loads(proc.stdout.strip()), {})
+            mean_ms = sum(latencies_ms) / len(latencies_ms)
+            print(f"\n[QA] hook_handler PostInvocation mean latency: {mean_ms:.1f} ms (n={len(latencies_ms)})")
+            self.assertLess(mean_ms, 500.0)
+
+    def test_post_invocation_and_real_vs_inferred_sources(self) -> None:
+        from unittest.mock import patch
+        from core import hook_fast, hook_handler
+
+        ag_real, k_real, _lbl, src_real = hook_fast.route_tool_to_agent(
+            "invoke_subagent", {"Role": "Devil Advocate", "TypeName": "research"}
+        )
+        self.assertEqual((ag_real, k_real, src_real), ("devil-advocate", "dispatch", "real"))
+
+        ag_type, _, _, src_type = hook_fast.route_tool_to_agent(
+            "invoke_subagent", {"TypeName": "qa-verifier"}
+        )
+        self.assertEqual((ag_type, src_type), ("qa-verifier", "real"))
+
+        ag_heur, _, _, src_heur = hook_fast.route_tool_to_agent(
+            "write_file", {"Path": "/tmp/app/main.py"}
+        )
+        self.assertEqual((ag_heur, src_heur), ("dev-builder", "inferred"))
+
+        ag_fallback, _, _, src_fallback = hook_fast.route_tool_to_agent(
+            "invoke_subagent", {"Role": "CustomUnknown", "Prompt": "check css"}
+        )
+        self.assertEqual(src_fallback, "inferred")
+        self.assertTrue(ag_fallback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp) / "agentic"
+            with patch.multiple(
+                hook_fast,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+            ):
+                res_post = hook_handler.handle_payload({
+                    "hookEventName": "PostInvocation",
+                    "conversationId": "11111111-2222-3333-4444-555555555555",
+                    "invocationNum": 1,
+                    "modelName": "gemini-flash",
+                })
+                self.assertEqual(res_post, {})
+                st = hook_fast.load_state()
+                self.assertEqual(st["agents"]["ceo"]["source"], "inferred")
+                self.assertEqual(st["last_event"]["source"], "inferred")
+
+                hook_handler.handle_payload({
+                    "hookEventName": "PreToolUse",
+                    "conversationId": "11111111-2222-3333-4444-555555555555",
+                    "toolCall": {"name": "invoke_subagent", "args": {"Role": "Systems Architect"}},
+                })
+                st = hook_fast.load_state()
+                self.assertEqual(st["agents"]["systems-architect"]["source"], "real")
+                self.assertEqual(st["last_event"]["source"], "real")
+
+                hook_handler.handle_payload({
+                    "hookEventName": "PreToolUse",
+                    "conversationId": "11111111-2222-3333-4444-555555555555",
+                    "toolCall": {"name": "read_file", "args": {"Path": "/tmp/demo.py"}},
+                })
+                st = hook_fast.load_state()
+                self.assertEqual(st["agents"]["scout-researcher"]["source"], "inferred")
+                self.assertEqual(st["last_event"]["source"], "inferred")
+
+                events = [json.loads(x) for x in (rdir / "events.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+                self.assertEqual([e["source"] for e in events], ["inferred", "real", "inferred"])
+
+    def test_privacy_mode_and_auto_compact_default(self) -> None:
+        import sqlite3
+        from unittest.mock import patch
+        from core import hook_fast, hook_handler
+
+        self.assertIs(hook_fast._default_state()["auto_compact"], False)
+        self.assertIs(telemetry._default_state()["auto_compact"], False)
+        self.assertIs(hook_fast._default_state()["privacy_mode"], False)
+
+        _, _, lbl_w, _ = hook_fast.route_tool_to_agent("write_file", {"Path": "/secret/dir/creds.py"}, privacy_mode=True)
+        self.assertNotIn("creds.py", lbl_w)
+        self.assertNotIn("secret", lbl_w)
+        _, _, lbl_r, _ = hook_fast.route_tool_to_agent("read_file", {"Path": "/home/alice/private.txt"}, privacy_mode=True)
+        self.assertNotIn("private.txt", lbl_r)
+        _, _, lbl_c, _ = hook_fast.route_tool_to_agent("run_command", {"CommandLine": "cat /etc/passwd", "toolSummary": "secret dump"}, privacy_mode=True)
+        self.assertNotIn("secret", lbl_c)
+        self.assertNotIn("passwd", lbl_c)
+        _, _, lbl_s, _ = hook_fast.route_tool_to_agent("search_web", {"query": "confidential query"}, privacy_mode=True)
+        self.assertNotIn("confidential", lbl_s)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            rdir = tpath / "agentic"
+            db_path = tpath / "conversation_summaries.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER, "
+                "last_modified_time TEXT, status TEXT, agent_name TEXT, "
+                "parent_conversation_id TEXT, not_fully_idle INTEGER, killed INTEGER)"
+            )
+            cid = "11111111-2222-3333-4444-555555555555"
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, "Secret Title /home/alice", "Secret Preview", 5, "2026-12-20T10:00:00Z", "IDLE", "ceo", "", 0, 0),
+            )
+            conn.commit()
+            conn.close()
+
+            with patch.multiple(
+                hook_fast,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+            ), patch.multiple(
+                telemetry,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+                SUMMARIES_DB=db_path,
+                CONVERSATIONS_DIR=tpath / "convs",
+                BRAIN_DIR=tpath / "brain",
+                USAGE_CACHE_PATH=rdir / "usage_cache.json",
+                USAGE_INCR_PATH=rdir / "usage_incr.json",
+                QUOTA_CACHE_PATH=rdir / "quota_cache.json",
+                _SNAPSHOT_SLOW_CACHE=None,
+            ):
+                hook_fast.update_state(lambda st: st.update({"privacy_mode": True}))
+                hook_handler.handle_payload({
+                    "hookEventName": "PreInvocation",
+                    "conversationId": cid,
+                    "invocationNum": 0,
+                    "lastUserInput": "Prompt ultra confidentiel",
+                })
+                hook_handler.handle_payload({
+                    "hookEventName": "PostInvocation",
+                    "conversationId": cid,
+                    "invocationNum": 0,
+                    "error": "Trace secrète /home/alice/key",
+                })
+                st = hook_fast.load_state()
+                self.assertEqual(st["sessions"][cid]["preview"], "[masqué]")
+                self.assertNotIn("confidentiel", st["agents"]["prompt-refiner"]["task"])
+                self.assertNotIn("secrète", st["agents"]["ceo"]["task"])
+
+                snap = telemetry.collect_snapshot(force_refresh=True)
+                self.assertIs(snap["privacy_mode"], True)
+                self.assertIs(snap["auto_compact"], False)
+                self.assertEqual(snap["conversations"][0]["title"], "[masqué]")
+                self.assertEqual(snap["context"]["focus_title"], "[masqué]")
+                self.assertEqual(snap["last_event"]["label"], "[masqué]")
+                for ev in snap["events"]:
+                    self.assertEqual(ev["label"], "[masqué]")
+                for pkt in snap["packets"]:
+                    self.assertEqual(pkt["label"], "[masqué]")
+                for ag in snap["agents"].values():
+                    if ag["task"]:
+                        self.assertEqual(ag["task"], "[masqué]")
+
+    def test_compute_quota_pace_all_regimes(self) -> None:
+        # Unknown / invalid inputs
+        for rem, reset_in, win in [
+            (None, "3h", 5.0),
+            (80.0, None, 5.0),
+            (80.0, "invalid-fmt", 5.0),
+            (80.0, "3h", 0.0),
+            (True, "3h", 5.0),
+            (float("nan"), "3h", 5.0),
+        ]:
+            res = telemetry.compute_quota_pace(rem, reset_in, win)
+            self.assertEqual(res["pace"], "unknown")
+            self.assertIsNone(res["projected_used_pct"])
+
+        # Start of window (< 15% elapsed): Bayesian shrinkage prevents false critical spike
+        early_ok = telemetry.compute_quota_pace(98.5, "4h57m", 5.0)  # elapsed=1%, used=1.5% (raw=150%)
+        self.assertEqual(early_ok["pace"], "ok")
+        self.assertLess(early_ok["projected_used_pct"], 105.0)
+
+        early_shrunk = telemetry.compute_quota_pace(90.0, "4h54m", 5.0)  # elapsed=2%, used=10% (raw=500%)
+        self.assertEqual(early_shrunk["projected_used_pct"], 147.1)
+
+        # Healthy (ok)
+        ok_res = telemetry.compute_quota_pace(70.0, "2h30m", 5.0)
+        self.assertEqual(ok_res["pace"], "ok")
+        self.assertEqual(ok_res["projected_used_pct"], 60.0)
+        self.assertIsNotNone(ok_res["eta_hours"])
+
+        zero_used = telemetry.compute_quota_pace(100.0, "4h00m", 5.0)
+        self.assertEqual(zero_used["pace"], "ok")
+        self.assertEqual(zero_used["projected_used_pct"], 0.0)
+
+        # Tight (warn): 105% <= projected < 130%
+        warn_res = telemetry.compute_quota_pace(40.0, "2h30m", 5.0)
+        self.assertEqual(warn_res["pace"], "warn")
+        self.assertEqual(warn_res["projected_used_pct"], 120.0)
+
+        # Critical: >= 130% or exhausted
+        crit_res = telemetry.compute_quota_pace(20.0, "2h30m", 5.0)
+        self.assertEqual(crit_res["pace"], "critical")
+        self.assertEqual(crit_res["projected_used_pct"], 160.0)
+
+        exhausted = telemetry.compute_quota_pace(0.0, "2h30m", 5.0)
+        self.assertEqual(exhausted["pace"], "critical")
+        self.assertEqual(exhausted["eta_hours"], 0.0)
+
+    def test_load_roster_cache_transcript_memo_and_read_events_tail_seek(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+
+            # 1. load_roster cache hit & invalidation on file change
+            roster_copy = tpath / "roster.json"
+            roster_copy.write_text((ROOT / "config" / "roster.json").read_text(encoding="utf-8"), encoding="utf-8")
+            prev_roster_cache = telemetry._ROSTER_CACHE
+            try:
+                telemetry._ROSTER_CACHE = None
+                with patch.object(telemetry, "ROSTER_PATH", roster_copy):
+                    r1 = telemetry.load_roster()
+                    with patch("core.telemetry.json.load", side_effect=AssertionError("should use cache")):
+                        r2 = telemetry.load_roster()
+                    self.assertIs(r1, r2)
+
+                    mod = json.loads(roster_copy.read_text(encoding="utf-8"))
+                    mod["qa_marker"] = "reloaded"
+                    roster_copy.write_text(json.dumps(mod), encoding="utf-8")
+                    r3 = telemetry.load_roster()
+                    self.assertEqual(r3.get("qa_marker"), "reloaded")
+                    self.assertIsNot(r1, r3)
+            finally:
+                telemetry._ROSTER_CACHE = prev_roster_cache
+
+            # 2. parse_transcript_metrics memoization & invalidation
+            tfile = tpath / "transcript.jsonl"
+            tfile.write_text(
+                json.dumps({
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "model": "gemini-flash",
+                    "input_tokens": 1000,
+                    "cache_read_tokens": 9000,
+                    "output_tokens": 100,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            prev_tcache = dict(telemetry._TRANSCRIPT_METRICS_CACHE)
+            try:
+                telemetry._TRANSCRIPT_METRICS_CACHE.clear()
+                m1 = telemetry.parse_transcript_metrics("cid-memo", tfile)
+                self.assertEqual(m1["input_tokens"], 1000)
+                with patch.object(Path, "open", side_effect=AssertionError("should hit memo cache")):
+                    m2 = telemetry.parse_transcript_metrics("cid-memo", tfile)
+                self.assertEqual(m1, m2)
+
+                with tfile.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-flash",
+                        "input_tokens": 2500,
+                        "cache_read_tokens": 17500,
+                        "output_tokens": 200,
+                    }) + "\n")
+                m3 = telemetry.parse_transcript_metrics("cid-memo", tfile)
+                self.assertEqual(m3["last_step_index"], 2)
+                self.assertEqual(m3["input_tokens"], 2500)
+                self.assertEqual(m3["total_output_tokens"], 300)
+            finally:
+                telemetry._TRANSCRIPT_METRICS_CACHE.clear()
+                telemetry._TRANSCRIPT_METRICS_CACHE.update(prev_tcache)
+
+            # 3. read_events tail seek (> EVENTS_TAIL_BYTES = 65_536)
+            ev_path = tpath / "events.jsonl"
+            pad = "p" * 512
+            with ev_path.open("w", encoding="utf-8") as fh:
+                for idx in range(200):
+                    fh.write(json.dumps({"seq": idx, "label": pad}) + "\n")
+            self.assertGreater(ev_path.stat().st_size, telemetry.EVENTS_TAIL_BYTES)
+            with patch.object(telemetry, "EVENTS_PATH", ev_path):
+                recent = telemetry.read_events(limit=5)
+            self.assertEqual([e["seq"] for e in recent], [199, 198, 197, 196, 195])
+
+    def test_write_waybar_cache_8mb_and_waybar_status_serves_fresh_cache_without_pid(self) -> None:
+        import os
+        from unittest.mock import patch
+        from core import hook_fast
+        from ui import waybar_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp) / "agentic"
+            cache_path = rdir / "waybar_cache.json"
+            self.assertFalse((rdir / "wallpaper.pid").exists())
+
+            snap = {
+                "active_conversation_count": 0,
+                "conversation_count": 4,
+                "heavy_count": 2,
+                "total_size_mb": 21.4,
+                "demo_mode": False,
+                "active_agent_count": 0,
+                "agents": {"ceo": {}},
+                "context": {"total_prompt_tokens": 50000, "cache_hit_pct": 80.0, "health_label": "Optimal"},
+                "usage": {"quota": {"ok": False}},
+            }
+            with patch.multiple(
+                hook_fast,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+            ), patch.multiple(
+                telemetry,
+                RUNTIME_DIR=rdir,
+                WAYBAR_CACHE_PATH=cache_path,
+            ), patch.multiple(
+                waybar_status,
+                RUNTIME_DIR=rdir,
+                WAYBAR_CACHE_PATH=cache_path,
+            ):
+                payload = telemetry.write_waybar_cache(snap)
+                self.assertEqual(payload["class"], "heavy")
+                self.assertIn("≥ 8 MB", payload["tooltip"])
+                self.assertNotIn("10 MB", payload["tooltip"])
+                self.assertIn("Fond OpenSpace : Masqué", payload["tooltip"])
+                self.assertTrue(cache_path.is_file())
+                self.assertFalse((rdir / "wallpaper.pid").exists())
+
+                with patch.object(waybar_status, "collect_snapshot", side_effect=AssertionError("should serve fresh cache")):
+                    served = waybar_status._build_payload()
+                self.assertEqual(served, payload)
+
+            env = dict(os.environ)
+            env["XDG_RUNTIME_DIR"] = tmp
+            env["HOME"] = tmp
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "ui" / "waybar_status.py")],
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(json.loads(proc.stdout.strip()), payload)
+
+    def test_is_expected_pid_and_focus_conversation_window_uuid_validation(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        self.assertFalse(telemetry.is_expected_pid(0, "python"))
+        self.assertFalse(telemetry.is_expected_pid(-42, "python"))
+        self.assertFalse(telemetry.is_expected_pid(True, "python"))
+        self.assertFalse(telemetry.is_expected_pid(os.getpid(), ""))
+        self.assertFalse(telemetry.is_expected_pid(999_999_999, "python"))
+
+        self_cmd = Path(f"/proc/{os.getpid()}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+        needle = Path(sys.executable).name
+        if needle in self_cmd:
+            self.assertTrue(telemetry.is_expected_pid(os.getpid(), needle))
+        self.assertFalse(telemetry.is_expected_pid(os.getpid(), "__nonexistent_qa_needle__"))
+
+        with patch("core.telemetry.find_running_agy_processes") as m_procs:
+            for bad in ("", "not-a-uuid", "11111111-2222-3333-4444-55555555555", "11111111-2222-3333-4444-555555555555;id"):
+                ok, msg = telemetry.focus_conversation_window(bad)
+                self.assertFalse(ok)
+                self.assertIn("invalide", msg)
+            m_procs.assert_not_called()
+
+        valid_cid = "11111111-2222-3333-4444-555555555555"
+        with patch("core.telemetry.find_running_agy_processes", return_value={}):
+            ok, msg = telemetry.focus_conversation_window(valid_cid)
+            self.assertFalse(ok)
+            self.assertIn("Aucun processus", msg)
+
+        with (
+            patch("core.telemetry.find_running_agy_processes", return_value={valid_cid: [{"pid": 12345}]}),
+            patch("core.telemetry._find_hyprland_window_for_pids", return_value="0xdeadbeef"),
+            patch("core.telemetry._focus_hyprland_window", return_value=True),
+            patch("core.telemetry._launch_kitty", side_effect=AssertionError("should not spawn kitty")),
+        ):
+            ok, msg = telemetry.focus_conversation_window(valid_cid)
+            self.assertTrue(ok)
+            self.assertIn(valid_cid[:8], msg)
+
+        with (
+            patch("core.telemetry.find_running_agy_processes", return_value={valid_cid: [{"pid": 12345}]}),
+            patch("core.telemetry._find_hyprland_window_for_pids", return_value=None),
+        ):
+            ok, msg = telemetry.focus_conversation_window(valid_cid)
+            self.assertFalse(ok)
+            self.assertIn("introuvable", msg)
+
 if __name__ == "__main__":
     unittest.main()

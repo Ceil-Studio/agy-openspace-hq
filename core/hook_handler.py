@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.telemetry import (  # noqa: E402
+from core.hook_fast import (  # noqa: E402
     append_event,
-    infer_agent_from_tool,
-    parse_transcript_metrics,
+    redact_for_privacy,
+    route_tool_to_agent,
     update_state,
 )
 
@@ -32,40 +32,74 @@ def _trim_packets(packets: list[dict]) -> list[dict]:
     return [p for p in packets if isinstance(p, dict) and now - float(p.get("ts", 0)) < 12.0][-14:]
 
 
-def handle_payload(payload: dict) -> dict:
+def _safe_int(value: object, default: int = 0) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def handle_payload(payload: dict) -> dict | None:
     event_name = str(payload.get("hookEventName") or "")
-    conv_id = str(payload.get("conversationId") or "")
+    conv_id = str(payload.get("conversationId") or "").strip()
     transcript_path = str(payload.get("transcriptPath") or "")
     model_name = str(payload.get("modelName") or "")
-    last_input = str(payload.get("lastUserInput") or "").strip().replace("\n", " ")[:90]
+    raw_input = str(payload.get("lastUserInput") or "").strip().replace("\n", " ")[:90]
     now = time.time()
 
     if event_name == "SessionStart":
+        state_pm = [True]
+        ran = [False]
+
         def _mut(st: dict) -> None:
-            st.setdefault("sessions", {})[conv_id] = {
-                "active": True,
-                "agent_id": "ceo",
-                "model": model_name,
-                "preview": last_input,
-                "updated_at": now,
-            }
-            st.setdefault("agents", {})["ceo"] = {
+            pm = bool(st.get("privacy_mode", False))
+            state_pm[0] = pm
+            ran[0] = True
+            if conv_id:
+                st.setdefault("sessions", {})[conv_id] = {
+                    "active": True,
+                    "agent_id": "ceo",
+                    "model": model_name,
+                    "preview": redact_for_privacy(raw_input, pm),
+                    "updated_at": now,
+                }
+            agents = st.setdefault("agents", {})
+            prev_ceo = agents.get("ceo", {}) if isinstance(agents.get("ceo"), dict) else {}
+            agents["ceo"] = {
                 "status": "working",
                 "task": "Nouvelle session",
                 "updated_at": now,
-                "count": int(st.get("agents", {}).get("ceo", {}).get("count", 0)) + 1,
+                "count": int(prev_ceo.get("count", 0)) + 1,
+                "source": "inferred",
             }
-            st["last_event"] = {"kind": "session", "from": "ceo", "to": "prompt-refiner", "label": "Session démarrée", "ts": now}
+            st["last_event"] = {
+                "kind": "session",
+                "from": "ceo",
+                "to": "prompt-refiner",
+                "label": "Session démarrée",
+                "ts": now,
+                "source": "inferred",
+            }
+
         update_state(_mut)
-        append_event({"kind": "session", "from": "ceo", "to": "prompt-refiner", "label": f"Démarrée ({model_name or 'agy'})", "conv_id": conv_id})
-        return
+        if ran[0]:
+            append_event({
+                "kind": "session",
+                "from": "ceo",
+                "to": "prompt-refiner",
+                "label": f"Démarrée ({model_name or 'agy'})",
+                "conv_id": conv_id,
+                "source": "inferred",
+            })
+        return None
 
     if event_name == "PreInvocation":
-        inv_num = int(payload.get("invocationNum") or 0)
+        inv_num = _safe_int(payload.get("invocationNum"), 0)
         target = "prompt-refiner" if inv_num == 0 else "ceo"
-        label = last_input[:38] if (inv_num == 0 and last_input) else "Réflexion en cours"
         inject_steps: list[dict] = []
         if inv_num == 0 and conv_id:
+            from core.telemetry import parse_transcript_metrics  # Lazy import to keep non-alert hooks fast.
+
             metrics = parse_transcript_metrics(conv_id, transcript_path or None)
             inp_tok = int(metrics.get("input_tokens", 0))
             prompt_tok = inp_tok + int(metrics.get("cache_read_tokens", 0))
@@ -79,11 +113,13 @@ def handle_payload(payload: dict) -> dict:
                 bucket = "uncached-35k"
             if bucket:
                 should_alert = {"yes": False}
+
                 def _mark_alert(st: dict) -> None:
                     buckets = st.setdefault("context_alert_buckets", {})
                     if buckets.get(conv_id) != bucket:
                         buckets[conv_id] = bucket
                         should_alert["yes"] = True
+
                 update_state(_mark_alert)
                 if should_alert["yes"]:
                     k = round(prompt_tok / 1000)
@@ -97,113 +133,271 @@ def handle_payload(payload: dict) -> dict:
                             )
                         }
                     })
-                    append_event({"kind": "context", "from": "context-optimizer", "to": "ceo", "label": f"Alerte {bucket} (~{k}k)", "conv_id": conv_id})
+                    append_event({
+                        "kind": "context",
+                        "from": "context-optimizer",
+                        "to": "ceo",
+                        "label": f"Alerte {bucket} (~{k}k)",
+                        "conv_id": conv_id,
+                        "source": "inferred",
+                    })
+
+        state_pm = [True]
+        ran = [False]
+        ev_label_box = ["Réflexion en cours"]
+
         def _mut(st: dict) -> None:
-            sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
-            sess.update({"active": True, "model": model_name or sess.get("model", ""), "updated_at": now})
-            if last_input:
-                sess["preview"] = last_input
-            st.setdefault("agents", {})["ceo"] = {
+            pm = bool(st.get("privacy_mode", False))
+            state_pm[0] = pm
+            ran[0] = True
+            if inv_num == 0 and raw_input:
+                ev_label = "Nouveau message" if pm else raw_input[:38]
+            else:
+                ev_label = "Réflexion en cours"
+            ev_label_box[0] = ev_label
+            if conv_id:
+                sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
+                sess.update({"active": True, "model": model_name or sess.get("model", ""), "updated_at": now})
+                if raw_input:
+                    sess["preview"] = redact_for_privacy(raw_input, pm)
+            agents = st.setdefault("agents", {})
+            prev_ceo = agents.get("ceo", {}) if isinstance(agents.get("ceo"), dict) else {}
+            agents["ceo"] = {
                 "status": "thinking",
-                "task": label,
+                "task": ev_label,
                 "updated_at": now,
-                "count": int(st.get("agents", {}).get("ceo", {}).get("count", 0)),
+                "count": int(prev_ceo.get("count", 0)),
+                "source": "inferred",
             }
-            if inv_num == 0 and last_input:
-                st.setdefault("agents", {})["prompt-refiner"] = {
+            if inv_num == 0 and raw_input:
+                prev_pr = agents.get("prompt-refiner", {}) if isinstance(agents.get("prompt-refiner"), dict) else {}
+                pr_task = "Cadrage en cours" if pm else f"Cadrage : {ev_label[:26]}"
+                agents["prompt-refiner"] = {
                     "status": "working",
-                    "task": f"Cadrage : {label[:26]}",
+                    "task": pr_task,
                     "updated_at": now,
-                    "count": int(st.get("agents", {}).get("prompt-refiner", {}).get("count", 0)) + 1,
+                    "count": int(prev_pr.get("count", 0)) + 1,
+                    "source": "inferred",
                 }
                 pkts = _trim_packets(st.get("active_packets", []))
-                pkts.append({"from": "ceo", "to": "prompt-refiner", "kind": "dispatch", "label": "Brief", "ts": now})
+                pkts.append({"from": "ceo", "to": "prompt-refiner", "kind": "dispatch", "label": "Brief", "ts": now, "source": "inferred"})
                 st["active_packets"] = pkts
-            st["last_event"] = {"kind": "dispatch", "from": "ceo", "to": target, "label": label, "ts": now}
+            st["last_event"] = {"kind": "dispatch", "from": "ceo", "to": target, "label": ev_label, "ts": now, "source": "inferred"}
+
         update_state(_mut)
-        if inv_num == 0 and last_input:
-            append_event({"kind": "dispatch", "from": "ceo", "to": "prompt-refiner", "label": label, "conv_id": conv_id})
+        if ran[0] and inv_num == 0 and raw_input:
+            append_event({
+                "kind": "dispatch",
+                "from": "ceo",
+                "to": "prompt-refiner",
+                "label": ev_label_box[0],
+                "conv_id": conv_id,
+                "source": "inferred",
+            })
         return {"injectSteps": inject_steps} if inject_steps else {}
+
+    if event_name == "PostInvocation":
+        inv_num = _safe_int(payload.get("invocationNum"), 0)
+        err_raw = str(payload.get("error") or "")
+        state_pm = [True]
+        ran = [False]
+
+        def _mut(st: dict) -> None:
+            pm = bool(st.get("privacy_mode", False))
+            state_pm[0] = pm
+            ran[0] = True
+            lbl = (f"Erreur inv. #{inv_num}" if pm else f"Erreur : {err_raw[:28]}") if err_raw else f"Inv. #{inv_num} terminée"
+            if conv_id:
+                sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
+                sess.update({"active": True, "model": model_name or sess.get("model", ""), "updated_at": now})
+            agents = st.setdefault("agents", {})
+            prev_ceo = agents.get("ceo", {}) if isinstance(agents.get("ceo"), dict) else {}
+            agents["ceo"] = {
+                "status": "reviewing" if err_raw else "working",
+                "task": lbl,
+                "updated_at": now,
+                "count": int(prev_ceo.get("count", 0)) + 1,
+                "source": "inferred",
+            }
+            if err_raw:
+                pkts = _trim_packets(st.get("active_packets", []))
+                pkts.append({"from": "ceo", "to": "devil-advocate", "kind": "review", "label": "Échec", "ts": now, "source": "inferred"})
+                st["active_packets"] = pkts
+            st["last_event"] = {
+                "kind": "review" if err_raw else "invocation",
+                "from": "ceo",
+                "to": "devil-advocate" if err_raw else "usage-auditor",
+                "label": lbl,
+                "ts": now,
+                "source": "inferred",
+            }
+
+        update_state(_mut)
+        if ran[0]:
+            pm = state_pm[0]
+            err_shown = redact_for_privacy(err_raw[:28], pm)
+            ev_label = (f"Anomalie : {err_shown}" if err_raw else f"Inv. #{inv_num} terminée")
+            append_event({
+                "kind": "review" if err_raw else "invocation",
+                "from": "ceo",
+                "to": "devil-advocate" if err_raw else "usage-auditor",
+                "label": ev_label,
+                "conv_id": conv_id,
+                "source": "inferred",
+            })
+        return {}
 
     if event_name == "PreToolUse":
         tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
         tool_name = str(tool_call.get("name") or "")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
-        agent_id, kind, label = infer_agent_from_tool(tool_name, args)
+        routed: dict[str, str] = {}
+        ran = [False]
+
         def _mut(st: dict) -> None:
+            pm = bool(st.get("privacy_mode", False))
+            aid, knd, lbl, src = route_tool_to_agent(tool_name, args, privacy_mode=pm)
+            routed.update({"aid": aid, "knd": knd, "lbl": lbl, "src": src})
+            ran[0] = True
             agents = st.setdefault("agents", {})
-            prev = agents.get(agent_id, {}) if isinstance(agents.get(agent_id), dict) else {}
-            status = "reviewing" if kind == "review" else "working"
-            agents[agent_id] = {
+            prev = agents.get(aid, {}) if isinstance(agents.get(aid), dict) else {}
+            status = "reviewing" if knd == "review" else "working"
+            agents[aid] = {
                 "status": status,
-                "task": label,
+                "task": lbl,
                 "updated_at": now,
                 "count": int(prev.get("count", 0)) + 1,
+                "source": src,
             }
-            agents.setdefault("ceo", {})["updated_at"] = now
-            agents["ceo"]["status"] = "working"
+            if aid != "ceo":
+                ceo = agents.setdefault("ceo", {})
+                ceo["updated_at"] = now
+                ceo["status"] = "working"
+                ceo["source"] = "inferred"
             pkts = _trim_packets(st.get("active_packets", []))
-            origin = "ceo" if agent_id != "ceo" else "prompt-refiner"
-            pkts.append({"from": origin, "to": agent_id, "kind": kind, "label": label[:24], "ts": now})
+            origin = "ceo" if aid != "ceo" else "prompt-refiner"
+            pkts.append({"from": origin, "to": aid, "kind": knd, "label": lbl[:24], "ts": now, "source": src})
             st["active_packets"] = pkts
-            st["last_event"] = {"kind": kind, "from": origin, "to": agent_id, "label": label, "ts": now}
-            sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
-            sess.update({"active": True, "updated_at": now})
+            st["last_event"] = {"kind": knd, "from": origin, "to": aid, "label": lbl, "ts": now, "source": src}
+            if conv_id:
+                sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
+                sess.update({"active": True, "updated_at": now})
+
         update_state(_mut)
-        append_event({"kind": kind, "from": "ceo", "to": agent_id, "label": label, "conv_id": conv_id})
-        return
+        if ran[0]:
+            append_event({
+                "kind": routed["knd"],
+                "from": "ceo",
+                "to": routed["aid"],
+                "label": routed["lbl"],
+                "conv_id": conv_id,
+                "source": routed["src"],
+            })
+        return None
 
     if event_name == "PostToolUse":
         tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
         tool_name = str(tool_call.get("name") or "")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
-        agent_id, kind, label = infer_agent_from_tool(tool_name, args)
         err = str(payload.get("error") or "")
         if err:
+            state_pm = [True]
+            routed: dict[str, str] = {}
+            ran = [False]
+
             def _mut(st: dict) -> None:
-                st.setdefault("agents", {})[agent_id] = {
+                pm = bool(st.get("privacy_mode", False))
+                aid, _knd, _lbl, src = route_tool_to_agent(tool_name, args, privacy_mode=pm)
+                state_pm[0] = pm
+                routed.update({"aid": aid, "src": src})
+                ran[0] = True
+                agents = st.setdefault("agents", {})
+                prev = agents.get(aid, {}) if isinstance(agents.get(aid), dict) else {}
+                agents[aid] = {
                     "status": "reviewing",
-                    "task": f"Erreur : {err[:28]}",
+                    "task": "Erreur outil" if pm else f"Erreur : {err[:28]}",
                     "updated_at": now,
-                    "count": int(st.get("agents", {}).get(agent_id, {}).get("count", 0)),
+                    "count": int(prev.get("count", 0)),
+                    "source": src,
                 }
                 pkts = _trim_packets(st.get("active_packets", []))
-                pkts.append({"from": agent_id, "to": "devil-advocate", "kind": "review", "label": "Échec", "ts": now})
+                pkts.append({"from": aid, "to": "devil-advocate", "kind": "review", "label": "Échec", "ts": now, "source": src})
                 st["active_packets"] = pkts
+
             update_state(_mut)
-            append_event({"kind": "review", "from": agent_id, "to": "devil-advocate", "label": f"Anomalie : {err[:36]}", "conv_id": conv_id})
-        return
+            if ran[0]:
+                err_ev = redact_for_privacy(err[:36], state_pm[0])
+                append_event({
+                    "kind": "review",
+                    "from": routed["aid"],
+                    "to": "devil-advocate",
+                    "label": f"Anomalie : {err_ev}",
+                    "conv_id": conv_id,
+                    "source": routed["src"],
+                })
+        return None
 
     if event_name == "Stop":
-        reason = str(payload.get("terminationReason") or "")
-        metrics = parse_transcript_metrics(conv_id, transcript_path or None)
+        reason_raw = str(payload.get("terminationReason") or "")
+        state_pm = [True]
+        ran = [False]
+
         def _mut(st: dict) -> None:
-            sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
-            sess.update({"active": False, "updated_at": now, "stop_reason": reason})
+            pm = bool(st.get("privacy_mode", False))
+            state_pm[0] = pm
+            ran[0] = True
+            r_lbl = "OK" if pm else (reason_raw or "OK")
+            if conv_id:
+                sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
+                sess.update({"active": False, "updated_at": now, "stop_reason": redact_for_privacy(reason_raw, pm)})
             agents = st.setdefault("agents", {})
             for aid, rec in list(agents.items()):
                 if isinstance(rec, dict) and rec.get("status") in ("working", "thinking"):
                     rec["status"] = "done"
                     rec["updated_at"] = now
+            prev_ctx = agents.get("context-optimizer", {}) if isinstance(agents.get("context-optimizer"), dict) else {}
             agents["context-optimizer"] = {
-                "status": "reviewing" if metrics.get("health") in ("heavy", "critical") else "done",
-                "task": f"Audit : {metrics.get('health_label', 'Optimal')}",
+                "status": "done",
+                "task": "Fin de tour",
                 "updated_at": now,
-                "count": int(agents.get("context-optimizer", {}).get("count", 0)) + 1,
+                "count": int(prev_ctx.get("count", 0)) + 1,
+                "source": "inferred",
             }
             pkts = _trim_packets(st.get("active_packets", []))
-            pkts.append({"from": "ceo", "to": "context-optimizer", "kind": "context", "label": "Audit fin", "ts": now})
-            st["active_packets"] = pkts
+            pkts.append({"from": "ceo", "to": "context-optimizer", "kind": "context", "label": "Audit fin", "ts": now, "source": "inferred"})
+            prev_ua = agents.get("usage-auditor", {}) if isinstance(agents.get("usage-auditor"), dict) else {}
             agents["usage-auditor"] = {
                 "status": "done",
                 "task": "Usage mis à jour",
                 "updated_at": now,
-                "count": int(agents.get("usage-auditor", {}).get("count", 0)) + 1,
+                "count": int(prev_ua.get("count", 0)) + 1,
+                "source": "inferred",
             }
-            pkts.append({"from": "ceo", "to": "usage-auditor", "kind": "context", "label": "Relevé usage", "ts": now})
-            st["last_event"] = {"kind": "stop", "from": "ceo", "to": "usage-auditor", "label": f"Tour terminé ({reason or 'OK'})", "ts": now}
+            pkts.append({"from": "ceo", "to": "usage-auditor", "kind": "context", "label": "Relevé usage", "ts": now, "source": "inferred"})
+            st["active_packets"] = pkts
+            st["last_event"] = {
+                "kind": "stop",
+                "from": "ceo",
+                "to": "usage-auditor",
+                "label": f"Tour terminé ({r_lbl})",
+                "ts": now,
+                "source": "inferred",
+            }
+
         update_state(_mut)
-        append_event({"kind": "stop", "from": "ceo", "to": "usage-auditor", "label": f"Tour terminé ({reason or 'OK'})", "conv_id": conv_id})
+        if ran[0]:
+            reason_shown = "OK" if state_pm[0] else (reason_raw or "OK")
+            append_event({
+                "kind": "stop",
+                "from": "ceo",
+                "to": "usage-auditor",
+                "label": f"Tour terminé ({reason_shown})",
+                "conv_id": conv_id,
+                "source": "inferred",
+            })
+        return None
+
+    return None
 
 
 def main() -> int:

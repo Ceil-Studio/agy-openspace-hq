@@ -271,10 +271,10 @@ class OpenSpaceScene:
 
     def _tooltip_rect(self, agent_id: str) -> tuple[float, float, float, float]:
         dx, dy = agent_anchor(agent_id)
-        tw, th = 294.0, 92.0
+        tw, th = 294.0, 108.0
         tx = max(24.0, min(self.width - tw - 24.0, dx - tw / 2.0))
         if dy > 290.0:
-            ty = max(78.0, dy - 168.0)
+            ty = max(78.0, dy - 184.0)
         else:
             ty = min(self.height - th - 52.0, dy + 64.0)
         return (tx, ty, tw, th)
@@ -637,6 +637,24 @@ class OpenSpaceScene:
             return self.pal["yellow"]
         return self.pal["red"]
 
+    @staticmethod
+    def _normalize_pace(raw: Any) -> tuple[str, str] | None:
+        if raw is None or raw == "":
+            return None
+        if isinstance(raw, dict):
+            lvl = str(raw.get("level") or raw.get("status") or raw.get("state") or raw.get("pace") or "").lower().strip()
+        else:
+            lvl = str(raw).lower().strip()
+        if not lvl:
+            return None
+        if lvl in ("critical", "crit", "danger", "alert", "critique", "over", "burn", "high"):
+            return ("critical", "Critique")
+        if lvl in ("warn", "warning", "elevated", "tight", "fast", "tendu", "rapide", "attention"):
+            return ("warn", "Tendu")
+        if lvl in ("ok", "good", "normal", "calm", "safe", "stable", "low", "slow", "fluide"):
+            return ("ok", "OK")
+        return None
+
     def _draw_context_wall(
         self, cr: cairo.Context, snapshot: dict[str, Any], t: float, s: float
     ) -> None:
@@ -771,8 +789,14 @@ class OpenSpaceScene:
         gw_rst = str(gem.get("weekly_reset_in") or "")
         tp5 = tp.get("five_hour_remaining_pct")
         tpw = tp.get("weekly_remaining_pct")
+        g5_pace = self._normalize_pace(usage.get("gemini_5h_pace"))
+        gw_pace = self._normalize_pace(usage.get("gemini_7d_pace"))
         worst_gem = min((p for p in (g5, gw) if isinstance(p, (int, float))), default=None)
         level_col = self._quota_color(worst_gem)
+        if any(p is not None and p[0] == "critical" for p in (g5_pace, gw_pace)):
+            level_col = self.pal["red"]
+        elif any(p is not None and p[0] == "warn" for p in (g5_pace, gw_pace)) and level_col == self.pal["green"]:
+            level_col = self.pal["yellow"]
 
         cache_key = (
             s,
@@ -784,6 +808,8 @@ class OpenSpaceScene:
             tpw,
             float(usage.get("cache_hit_pct", 0.0)),
             int(usage.get("last_7d_tokens", 0)),
+            g5_pace,
+            gw_pace,
         )
         if self._usage_wall_cache is None or self._usage_wall_cache[0] != cache_key:
             pw = int(math.ceil((ww + 4) * s))
@@ -801,12 +827,20 @@ class OpenSpaceScene:
 
             self._draw_text(wcr, "QUOTAS RESTANTS  •  GEMINI", ox + 14, oy + 9, size=9.2, color="#fab387", bold=True, pixel_scale=s)
 
-            # Line 1: two hero quota bars (5h & 7j, ~220x11) + % + countdown
-            for row_i, (win_lbl, pct_val, rst_txt) in enumerate([("5h", g5, g5_rst), ("7j", gw, gw_rst)]):
+            # Line 1: two hero quota bars (5h & 7j, 192x11) + % + countdown + discrete pace pill
+            pace_palette = {
+                "ok": self.pal["green"],
+                "warn": self.pal["yellow"],
+                "critical": self.pal["red"],
+            }
+            for row_i, (win_lbl, pct_val, rst_txt, pace) in enumerate([
+                ("5h", g5, g5_rst, g5_pace),
+                ("7j", gw, gw_rst, gw_pace),
+            ]):
                 ry_bar = oy + 29 + row_i * 22
                 col = self._quota_color(float(pct_val) if isinstance(pct_val, (int, float)) else None)
                 self._draw_text(wcr, win_lbl, ox + 14, ry_bar, size=9.8, color="#cdd6f4", bold=True, pixel_scale=s)
-                bx, by, bw, bh = ox + 40, ry_bar + 2, 220, 11
+                bx, by, bw, bh = ox + 40, ry_bar + 2, 192, 11
                 rounded_rect(wcr, bx, by, bw, bh, 5.5)
                 set_rgba(wcr, "#313244", 0.95)
                 wcr.fill()
@@ -816,9 +850,24 @@ class OpenSpaceScene:
                     set_rgba(wcr, col, 0.92)
                     wcr.fill()
                 pct_str = f"{float(pct_val):.0f}%" if isinstance(pct_val, (int, float)) else "—"
-                self._draw_text(wcr, pct_str, bx + bw + 12, ry_bar - 0.5, size=10.6, color=col, bold=True, pixel_scale=s)
+                self._draw_text(wcr, pct_str, bx + bw + 10, ry_bar - 0.5, size=10.4, color=col, bold=True, pixel_scale=s)
                 if rst_txt:
-                    self._draw_text(wcr, f"↻ {rst_txt}", bx + bw + 56, ry_bar + 1.0, size=8.6, color="#a6adc8", pixel_scale=s)
+                    self._draw_text(wcr, f"↻ {rst_txt}", bx + bw + 50, ry_bar + 1.0, size=8.4, color="#a6adc8", max_width=70, pixel_scale=s)
+                if pace is not None:
+                    p_lvl, p_lbl = pace
+                    p_col = pace_palette.get(p_lvl, self.pal["muted"])
+                    px, py, pill_w, pill_h = ox + 362, ry_bar - 0.5, 76, 15
+                    rounded_rect(wcr, px, py, pill_w, pill_h, 7.5)
+                    set_rgba(wcr, p_col, 0.16)
+                    wcr.fill()
+                    rounded_rect(wcr, px, py, pill_w, pill_h, 7.5)
+                    set_rgba(wcr, p_col, 0.58)
+                    wcr.set_line_width(0.9)
+                    wcr.stroke()
+                    self._draw_text(
+                        wcr, f"● {p_lbl}", px + pill_w * 0.5, py + 2.0,
+                        size=7.6, color=p_col, bold=True, align="center", max_width=pill_w - 6, pixel_scale=s,
+                    )
 
             # Line 2: 3 compact tiles (3P • 5H, 3P • 7J, CACHE)
             tp5_col = self._quota_color(float(tp5) if isinstance(tp5, (int, float)) else None)
@@ -879,12 +928,18 @@ class OpenSpaceScene:
                 "reviewing": self.pal["red"],
                 "done": self.pal["green"],
             }.get(status, color)
+            source = str(st.get("source") or "inferred")
+            is_inferred = source != "real"
             rounded_rect(cr, bx - 9.0, by_b - 9.0, 18.0, 18.0, 9.0)
             set_rgba(cr, "#141824", 0.96)
             cr.fill_preserve()
-            set_rgba(cr, bcol, 0.92)
+            cr.save()
+            if is_inferred:
+                cr.set_dash([3, 2])
+            set_rgba(cr, bcol, 0.80 if is_inferred else 0.92)
             cr.set_line_width(1.3)
             cr.stroke()
+            cr.restore()
 
             if status == "working":
                 cr.new_path()
@@ -1101,3 +1156,6 @@ class OpenSpaceScene:
         self._draw_text(cr, agent["role"], tx + 14, ty + 28, size=9.8, color="#bac2de", pixel_scale=s)
         self._draw_text(cr, f"« {agent['motto']} »", tx + 14, ty + 47, size=9.2, color="#f9e2af", italic=True, max_width=tw - 28, pixel_scale=s)
         self._draw_text(cr, f"Clic : ouvrir la fiche • État : {st.get('status', 'idle')}", tx + 14, ty + 68, size=9.0, color="#9399b2", pixel_scale=s)
+        is_real = str(st.get("source") or "inferred") == "real"
+        src_label = "réelle" if is_real else "inférée"
+        self._draw_text(cr, f"Activité : {src_label}", tx + 14, ty + 84, size=9.0, color="#a6e3a1" if is_real else "#a6adc8", pixel_scale=s)

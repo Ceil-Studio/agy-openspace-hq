@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import signal
@@ -32,7 +33,9 @@ try:
 except (ImportError, ValueError):
     GLibUnix = None
 
+import core.telemetry as _telemetry  # noqa: E402
 from core.telemetry import (  # noqa: E402
+    HEAVY_SIZE_MB,
     RUNTIME_DIR,
     close_conversation_process,
     collect_snapshot,
@@ -48,6 +51,36 @@ from core.telemetry import (  # noqa: E402
 from ui.chat_view import ChatView  # noqa: E402
 
 AGENTIC_BIN = ROOT / "bin" / "agentic"
+_SNAP_HAS_FORCE_REFRESH = "force_refresh" in inspect.signature(_telemetry.collect_snapshot).parameters
+_UPDATE_HAS_STRICT = "strict" in inspect.signature(update_state).parameters
+
+
+def _collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
+    if _SNAP_HAS_FORCE_REFRESH:
+        return _telemetry.collect_snapshot(force_refresh=force_refresh)
+    return _telemetry.collect_snapshot()
+
+
+def _is_expected_pid(pid: int, needle: str) -> bool:
+    fn = getattr(_telemetry, "is_expected_pid", None)
+    if callable(fn):
+        return bool(fn(pid, needle))
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not needle:
+        return False
+    try:
+        os.kill(pid, 0)
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+        return needle in cmdline
+    except OSError:
+        return False
+
+
+def _wallpaper_active() -> bool:
+    try:
+        pid = int((RUNTIME_DIR / "wallpaper.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    return _is_expected_pid(pid, "openspace_wallpaper.py")
 
 CSS = b"""
 window {
@@ -420,6 +453,22 @@ scrollbar slider {
     color: #6c7086;
     padding-left: 4px;
 }
+
+switch {
+    background-color: rgba(49, 50, 68, 0.95);
+    border: 1px solid rgba(88, 91, 112, 0.65);
+    border-radius: 99px;
+}
+
+switch:checked {
+    background-color: rgba(166, 227, 161, 0.35);
+    border-color: rgba(166, 227, 161, 0.75);
+}
+
+switch slider {
+    background-color: #cdd6f4;
+    border-radius: 99px;
+}
 """
 
 
@@ -701,8 +750,8 @@ class ControlPanel:
             self._build_events_tab()
         self.content_box.show_all()
 
-    def _refresh(self, force_rebuild: bool = False) -> None:
-        self.snapshot = collect_snapshot()
+    def _refresh(self, force_rebuild: bool = False, force_refresh: bool = False) -> None:
+        self.snapshot = _collect_snapshot(force_refresh=force_refresh)
         self._render_header()
         if force_rebuild:
             self._rebuild_content()
@@ -766,7 +815,7 @@ class ControlPanel:
                 continue
             if self.conv_filter == "idle" and c["is_active"]:
                 continue
-            if self.conv_filter == "heavy" and c["size_mb"] < 10.0:
+            if self.conv_filter == "heavy" and c["size_mb"] < HEAVY_SIZE_MB:
                 continue
             if q and q not in c["title"].lower() and q not in c["id"].lower() and q not in c["agent_id"].lower():
                 continue
@@ -790,12 +839,12 @@ class ControlPanel:
         ctx.add_class("card")
         if c["is_active"]:
             ctx.add_class("card-active")
-        elif c["size_mb"] >= 10.0:
+        elif c["size_mb"] >= HEAVY_SIZE_MB:
             ctx.add_class("card-heavy")
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        dot = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= 10.0 else "○")
-        dot_cls = "badge badge-green" if c["is_active"] else ("badge badge-peach" if c["size_mb"] >= 10.0 else "badge")
+        dot = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= HEAVY_SIZE_MB else "○")
+        dot_cls = "badge badge-green" if c["is_active"] else ("badge badge-peach" if c["size_mb"] >= HEAVY_SIZE_MB else "badge")
         top.pack_start(make_label(dot, dot_cls), False, False, 0)
         top.pack_start(make_label(c["title"], "card-title", ellipsize=True), True, True, 0)
         top.pack_start(make_label(f"{c['size_mb']:.1f} MB", "badge badge-yellow" if c["size_mb"] >= 25 else "badge"), False, False, 0)
@@ -817,6 +866,13 @@ class ControlPanel:
             False,
             0,
         )
+        if c.get("is_active") and not is_live_here:
+            actions.pack_start(
+                make_button("󰍉  Focaliser", "pill-btn pill-teal", lambda _b, item=c: self._on_focus_conv(item)),
+                False,
+                False,
+                0,
+            )
         if not c["is_active"]:
             actions.pack_start(
                 make_button("󰆦  Compacter", "pill-btn pill-teal", lambda _b, item=c: self._on_compact_one(item)),
@@ -880,17 +936,25 @@ class ControlPanel:
         self.stack.set_visible_child_name("chat")
         self.chat_view.open_conversation(conv["id"], conv["title"], conv.get("agent_id") or "ceo")
 
+    def _on_focus_conv(self, conv: dict[str, Any]) -> None:
+        fn = getattr(_telemetry, "focus_conversation_window", None)
+        if not callable(fn):
+            self._set_status("Focalisation indisponible (télémétrie non mise à jour).")
+            return
+        ok, msg = fn(conv["id"])
+        self._set_status(msg if msg else ("Fenêtre focalisée." if ok else "Aucune fenêtre Hyprland trouvée."))
+
     def _on_close_conv(self, conv: dict[str, Any]) -> None:
         ok, msg = close_conversation_process(conv["id"])
         self._set_status(msg)
-        self._refresh(force_rebuild=True)
+        self._refresh(force_rebuild=True, force_refresh=True)
 
     def _on_compact_one(self, conv: dict[str, Any]) -> None:
         self._set_status(f"Compaction de {conv['id'][:8]} en cours…")
         def _done(res: tuple[bool, str]) -> bool:
             ok, msg = res
             self._set_status(f"Compaction OK : {conv['id'][:8]}" if ok else f"Erreur : {msg[:60]}")
-            self._refresh(force_rebuild=True)
+            self._refresh(force_rebuild=True, force_refresh=True)
             return False
         self._run_bg(lambda: compact_conversations(conv["id"]), _done)
 
@@ -905,7 +969,7 @@ class ControlPanel:
         def _done(res: tuple[bool, str]) -> bool:
             ok, msg = res
             self._set_status(f"Supprimée : {conv['id'][:8]}" if ok else f"Refusé : {msg[:95]}")
-            self._refresh(force_rebuild=True)
+            self._refresh(force_rebuild=True, force_refresh=True)
             return False
         self._run_bg(lambda: delete_conversation(conv["id"]), _done)
 
@@ -1058,7 +1122,7 @@ class ControlPanel:
         rec_card.pack_start(make_label(f"󰋊  Stockage total : {s['total_size_mb']} MB ({s['conversation_count']} conversations)", "card-title"), False, False, 0)
         tips = []
         if s["heavy_count"] > 0:
-            tips.append(f"• {s['heavy_count']} conversation(s) inactive(s) ≥ 10 MB : compactez-les pour alléger.")
+            tips.append(f"• {s['heavy_count']} conversation(s) inactive(s) ≥ {int(HEAVY_SIZE_MB)} MB : compactez-les pour alléger.")
         if ctx["cache_hit_pct"] >= 60:
             tips.append(f"• Excellent taux de cache lecture ({ctx['cache_hit_pct']:.0f}%) : Iris est satisfaite.")
         if ctx["total_prompt_tokens"] >= 120_000:
@@ -1088,16 +1152,22 @@ class ControlPanel:
                 grp = quota.get(gkey) or {}
                 if not grp:
                     continue
-                for wlabel, pkey, rkey in [
-                    (f"{glabel} — 5h", "five_hour_remaining_pct", "five_hour_reset_in"),
-                    (f"{glabel} — Hebdo", "weekly_remaining_pct", "weekly_reset_in"),
+                for wlabel, pkey, rkey, pace_key in [
+                    (f"{glabel} — 5h", "five_hour_remaining_pct", "five_hour_reset_in", "gemini_5h_pace" if gkey == "gemini" else ""),
+                    (f"{glabel} — Hebdo", "weekly_remaining_pct", "weekly_reset_in", "gemini_7d_pace" if gkey == "gemini" else ""),
                 ]:
                     pval = grp.get(pkey)
                     if not isinstance(pval, (int, float)):
                         continue
                     rst = str(grp.get(rkey) or "")
-                    row_q = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row_q = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
                     row_q.pack_start(make_label(wlabel, "card-meta"), True, True, 0)
+                    pace_info = self._format_pace_info(usage.get(pace_key)) if pace_key else None
+                    if pace_info is not None:
+                        p_badge, p_cls, p_detail = pace_info
+                        row_q.pack_start(make_label(p_badge, p_cls), False, False, 0)
+                    else:
+                        p_detail = ""
                     bcls = "badge badge-green" if pval >= 50 else ("badge badge-yellow" if pval >= 20 else "badge badge-red")
                     badge_txt = f"{pval:.1f}% restant" + (f"  •  ↻ {rst}" if rst else "")
                     row_q.pack_start(make_label(badge_txt, bcls), False, False, 0)
@@ -1105,6 +1175,8 @@ class ControlPanel:
                     qpb = Gtk.ProgressBar()
                     qpb.set_fraction(max(0.0, min(1.0, float(pval) / 100.0)))
                     usage_card.pack_start(qpb, False, False, 1)
+                    if p_detail:
+                        usage_card.pack_start(make_label(p_detail, "card-meta", wrap=True), False, False, 0)
         else:
             err = str(quota.get("error") or "Chargement des quotas officiels…")
             usage_card.pack_start(make_label(err, "card-meta", wrap=True), False, False, 0)
@@ -1125,7 +1197,8 @@ class ControlPanel:
                 f"Entrée : {format_tokens(int(usage.get('total_input_tokens', 0)))}   •   "
                 f"Cache : {format_tokens(int(usage.get('total_cache_read_tokens', 0)))} ({float(usage.get('cache_hit_pct', 0.0)):.1f}%)   •   "
                 f"Sorties : {format_tokens(int(usage.get('total_output_tokens', 0)))}   •   "
-                f"Appels outils : {int(usage.get('total_tool_calls', 0))}",
+                f"Appels outils : {int(usage.get('total_tool_calls', 0))}   •   "
+                f"Sous-agents : {int(usage.get('subagent_calls', 0) or 0)}",
                 "card-meta",
                 wrap=True,
             ),
@@ -1173,9 +1246,10 @@ class ControlPanel:
         ctrl_card.get_style_context().add_class("card")
         ctrl_card.pack_start(make_label("󰍹  Affichage OpenSpace", "card-title"), False, False, 0)
 
-        wp_on = (RUNTIME_DIR / "wallpaper.pid").is_file()
+        wp_on = _wallpaper_active()
         demo_on = bool(s.get("demo_mode", False))
-        auto_cmp_on = bool(s.get("auto_compact", True))
+        auto_cmp_on = bool(s.get("auto_compact", False))
+        privacy_on = bool(s.get("privacy_mode", False))
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         btn_row.pack_start(
             make_button(
@@ -1208,10 +1282,25 @@ class ControlPanel:
             0,
         )
         ctrl_card.pack_start(btn_row, False, False, 0)
+
+        privacy_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        privacy_row.pack_start(
+            make_label("Mode privé (masque titres et extraits dans Waybar et le fond d'écran)", "card-meta", wrap=True),
+            True,
+            True,
+            0,
+        )
+        privacy_sw = Gtk.Switch()
+        privacy_sw.set_active(privacy_on)
+        privacy_sw.set_valign(Gtk.Align.CENTER)
+        privacy_sw.connect("state-set", self._on_toggle_privacy)
+        privacy_row.pack_start(privacy_sw, False, False, 0)
+        ctrl_card.pack_start(privacy_row, False, False, 0)
+
         if s.get("last_auto_compact_msg"):
             ctrl_card.pack_start(
                 make_label(
-                    f"Dernière action auto d'Iris : {s['last_auto_compact_msg']} ({format_relative_time(float(s.get('last_auto_compact_ts', 0)))})",
+                    f"Dernière action auto d'Iris : {s['last_auto_compact_msg']} ({format_relative_time(float(s.get('last_auto_compact_ts', 0) or 0))})",
                     "card-meta",
                     wrap=True,
                 ),
@@ -1256,27 +1345,88 @@ class ControlPanel:
             ok, msg = res
             short = msg.replace("\n", " | ")[:85]
             self._set_status(short if ok else f"Erreur : {short}")
-            self._refresh(force_rebuild=True)
+            self._refresh(force_rebuild=True, force_refresh=True)
             return False
         self._run_bg(lambda: compact_conversations(None, dry_run=dry_run), _done)
 
     def _on_toggle_wallpaper(self, _btn: Gtk.Button) -> None:
         subprocess.run([sys.executable, str(AGENTIC_BIN), "wallpaper", "toggle"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.25)
-        self._refresh(force_rebuild=True)
+        self._refresh(force_rebuild=True, force_refresh=True)
         self._set_status("Fond d'écran OpenSpace basculé.")
+
+    def _persist_state_toggle(self, key: str, value: bool) -> tuple[bool, str]:
+        try:
+            if _UPDATE_HAS_STRICT:
+                res = update_state(lambda s: s.__setitem__(key, value), strict=True)
+            else:
+                res = update_state(lambda s: s.__setitem__(key, value))
+            if isinstance(res, dict) and res.get(key) != value:
+                return False, "Échec : verrou state.json occupé, modification non enregistrée."
+            return True, ""
+        except TypeError as exc:
+            if "strict" in str(exc):
+                try:
+                    res = update_state(lambda s: s.__setitem__(key, value))
+                    if isinstance(res, dict) and res.get(key) != value:
+                        return False, "Échec : verrou state.json occupé, modification non enregistrée."
+                    return True, ""
+                except (TimeoutError, OSError) as inner:
+                    return False, f"Échec d'enregistrement : {inner}"
+            return False, f"Échec d'enregistrement : {exc}"
+        except (TimeoutError, OSError) as exc:
+            return False, f"Échec d'enregistrement : {exc}"
 
     def _on_toggle_demo(self, _btn: Gtk.Button) -> None:
         cur = bool(self.snapshot.get("demo_mode", False))
-        update_state(lambda s: s.__setitem__("demo_mode", not cur))
+        ok, err = self._persist_state_toggle("demo_mode", not cur)
+        if not ok:
+            self._set_status(err)
+            return
         self._refresh(force_rebuild=True)
         self._set_status("Mode Démo activé." if not cur else "Mode Démo désactivé (télémétrie réelle).")
 
+    @staticmethod
+    def _format_pace_info(raw: Any) -> tuple[str, str, str] | None:
+        if raw is None or raw == "":
+            return None
+        detail = ""
+        if isinstance(raw, dict):
+            lvl = str(raw.get("level") or raw.get("status") or raw.get("state") or raw.get("pace") or "").lower().strip()
+            detail = str(raw.get("label") or raw.get("summary") or "").strip()
+            if not detail and raw.get("eta"):
+                detail = f"Épuisement estimé : {raw['eta']}"
+        else:
+            lvl = str(raw).lower().strip()
+        if not lvl:
+            return None
+        if lvl in ("critical", "crit", "danger", "alert", "critique", "over", "burn", "high"):
+            return ("Rythme critique", "badge badge-red", detail)
+        if lvl in ("warn", "warning", "elevated", "tight", "fast", "tendu", "rapide", "attention"):
+            return ("Rythme tendu", "badge badge-yellow", detail)
+        if lvl in ("ok", "good", "normal", "calm", "safe", "stable", "low", "slow", "fluide"):
+            return ("Rythme OK", "badge badge-green", detail)
+        return None
+
     def _on_toggle_auto_compact(self, _btn: Gtk.Button) -> None:
-        cur = bool(self.snapshot.get("auto_compact", True))
-        update_state(lambda s: s.__setitem__("auto_compact", not cur))
+        cur = bool(self.snapshot.get("auto_compact", False))
+        ok, err = self._persist_state_toggle("auto_compact", not cur)
+        if not ok:
+            self._set_status(err)
+            return
         self._refresh(force_rebuild=True)
         self._set_status("Auto-compaction Iris activée." if not cur else "Auto-compaction Iris désactivée.")
+
+    def _on_toggle_privacy(self, _sw: Gtk.Switch, active: bool) -> bool:
+        target = bool(active)
+        ok, err = self._persist_state_toggle("privacy_mode", target)
+        if not ok:
+            self._set_status(err)
+            return True
+        self._refresh(force_rebuild=False)
+        self._set_status("Mode privé activé (titres et extraits masqués)." if target else "Mode privé désactivé.")
+        GLib.idle_add(lambda: (self._rebuild_content() or False))
+        return False
 
     # ─── TAB 4 : JOURNAL ────────────────────────────────────────────────────
     def _build_events_tab(self) -> None:
@@ -1325,14 +1475,21 @@ def main() -> int:
     )
 
     cmd_file = RUNTIME_DIR / "panel_cmd.json"
+    stopped = False
+    pending_shutdown = False
+    pending_ipc = False
 
-    def _shutdown(*_args) -> None:
-        panel.chat_view.shutdown()
-        pid_file.unlink(missing_ok=True)
-        cmd_file.unlink(missing_ok=True)
-        Gtk.main_quit()
+    def _shutdown() -> bool:
+        nonlocal stopped
+        if not stopped:
+            stopped = True
+            panel.chat_view.shutdown()
+            pid_file.unlink(missing_ok=True)
+            cmd_file.unlink(missing_ok=True)
+            Gtk.main_quit()
+        return False
 
-    def _handle_ipc(*_args) -> bool:
+    def _handle_ipc() -> bool:
         payload: dict[str, Any] = {"action": "toggle"}
         try:
             if cmd_file.is_file():
@@ -1343,21 +1500,40 @@ def main() -> int:
         except (OSError, json.JSONDecodeError):
             pass
         if payload.get("action") == "quit":
-            _shutdown()
-            return False
-        GLib.idle_add(lambda p=payload: (panel.apply_ipc_command(p) or False))
+            return _shutdown()
+        panel.apply_ipc_command(payload)
         return True
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
     if GLibUnix is not None:
-        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (_shutdown() or False))
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, _shutdown)
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, _shutdown)
         GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, _handle_ipc)
     else:
-        signal.signal(signal.SIGUSR1, _handle_ipc)
+        def _flag_shutdown(_signum, _frame) -> None:
+            nonlocal pending_shutdown
+            pending_shutdown = True
+
+        def _flag_ipc(_signum, _frame) -> None:
+            nonlocal pending_ipc
+            pending_ipc = True
+
+        def _poll_signals() -> bool:
+            nonlocal pending_ipc
+            if pending_shutdown:
+                return _shutdown()
+            if pending_ipc:
+                pending_ipc = False
+                return _handle_ipc()
+            return True
+
+        signal.signal(signal.SIGTERM, _flag_shutdown)
+        signal.signal(signal.SIGINT, _flag_shutdown)
+        signal.signal(signal.SIGUSR1, _flag_ipc)
+        GLib.timeout_add(150, _poll_signals)
     try:
         Gtk.main()
     finally:
+        panel.chat_view.shutdown()
         pid_file.unlink(missing_ok=True)
     return 0
 

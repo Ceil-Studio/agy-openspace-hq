@@ -3,36 +3,55 @@
 from __future__ import annotations
 
 import datetime as dt
-import fcntl
 import json
+import math
 import os
 import re
 import signal
 import sqlite3
 import subprocess
-import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from core.hook_fast import (
+    EVENTS_MAX_BYTES,
+    EVENTS_PATH,
+    LOCK_PATH,
+    MAX_EVENTS,
+    PROJECT_ROOT,
+    RUNTIME_DIR,
+    STATE_PATH,
+    _atomic_write_json,
+    _default_state,
+    append_event,
+    ensure_runtime_dir,
+    load_state,
+    redact_for_privacy,
+    route_tool_to_agent,
+    update_state,
+)
+
 ROSTER_PATH = PROJECT_ROOT / "config" / "roster.json"
 APP_DATA_DIR = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR", Path.home() / ".gemini" / "antigravity-cli"))
 SUMMARIES_DB = APP_DATA_DIR / "conversation_summaries.db"
 CONVERSATIONS_DIR = APP_DATA_DIR / "conversations"
 BRAIN_DIR = APP_DATA_DIR / "brain"
 
-RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agentic-{os.getuid()}") / "agentic"
-STATE_PATH = RUNTIME_DIR / "state.json"
-EVENTS_PATH = RUNTIME_DIR / "events.jsonl"
-LOCK_PATH = RUNTIME_DIR / "state.lock"
 USAGE_CACHE_PATH = RUNTIME_DIR / "usage_cache.json"
+USAGE_INCR_PATH = RUNTIME_DIR / "usage_incr.json"
 USAGE_CACHE_TTL = 60.0
 QUOTA_CACHE_PATH = RUNTIME_DIR / "quota_cache.json"
 QUOTA_CACHE_TTL = 180.0
-MAX_EVENTS = 180
+WAYBAR_CACHE_PATH = RUNTIME_DIR / "waybar_cache.json"
+EVENTS_TAIL_BYTES = 65_536
+SNAPSHOT_SLOW_TTL = 10.0
+_TRANSCRIPT_CACHE_MAX = 256
+_USAGE_MAX_READ_BYTES = 2_000_000
+_QUOTA_SHRINK_PRIOR_RATIO = 0.15
 
 CONTEXT_REF_WINDOW = 250_000
 HEAVY_SIZE_MB = 8.0
@@ -41,136 +60,41 @@ AUTO_COMPACT_MIN_IDLE_SEC = 900.0
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 HYPR_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
-_UI_HINT_RE = re.compile(r"(\.css|\.qml|\.html|\.svg|\.tsx|\.jsx|waybar|/ui/|openspace|control_panel|style\.|theme)", re.I)
-_OPS_HINT_RE = re.compile(r"(hypr|\.sh$|install|hooks\.json|systemd|docker|tmux|ln\s+-s|hyprctl|systemctl|waybar|backup|\.bak)", re.I)
-_QA_HINT_RE = re.compile(r"(pytest|unittest|test_|py_compile|bash\s+-n|\bgrim\b|verify|check|lint|jq\s)", re.I)
-_CTX_HINT_RE = re.compile(r"(transcript\.jsonl|conversation_summaries|agy\s+conversations|compact|token|context)", re.I)
+_RESET_IN_RE = re.compile(r"^(?:(\d+)j)?(?:(\d+)h)?(?:(\d+)m|(?<=h)(\d+))?(?:(\d+)s)?$", re.I)
 
-
-def ensure_runtime_dir() -> Path:
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(RUNTIME_DIR, 0o700)
-    except OSError:
-        pass
-    return RUNTIME_DIR
+_ROSTER_CACHE: tuple[tuple[Path, int, int], dict[str, Any]] | None = None
+_TRANSCRIPT_METRICS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_TRANSCRIPT_METRICS_LOCK = threading.Lock()
+_SNAPSHOT_SLOW_CACHE: dict[str, Any] | None = None
 
 
 def load_roster() -> dict[str, Any]:
+    global _ROSTER_CACHE
+    st = ROSTER_PATH.stat()
+    key = (ROSTER_PATH, st.st_mtime_ns, st.st_size)
+    if _ROSTER_CACHE is not None and _ROSTER_CACHE[0] == key:
+        return _ROSTER_CACHE[1]
     with ROSTER_PATH.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def _default_state() -> dict[str, Any]:
-    return {
-        "version": 1,
-        "updated_at": time.time(),
-        "demo_mode": False,
-        "wallpaper_enabled": True,
-        "auto_compact": True,
-        "last_auto_compact_ts": 0.0,
-        "last_auto_compact_msg": "",
-        "compacted_sizes": {},
-        "context_alert_buckets": {},
-        "agents": {},
-        "sessions": {},
-        "active_packets": [],
-        "last_event": None,
-    }
-
-
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    ensure_runtime_dir()
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
-def load_state() -> dict[str, Any]:
-    try:
-        with STATE_PATH.open("r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        if isinstance(data, dict):
-            base = _default_state()
-            base.update(data)
-            return base
-    except (OSError, json.JSONDecodeError):
-        pass
-    return _default_state()
-
-
-def update_state(mutator) -> dict[str, Any]:
-    """Read-modify-write state.json under an advisory flock."""
-    ensure_runtime_dir()
-    lock_fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        locked = False
-        deadline = time.monotonic() + 1.5
-        while time.monotonic() < deadline:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                locked = True
-                break
-            except BlockingIOError:
-                time.sleep(0.015)
-        state = load_state()
-        mutator(state)
-        state["updated_at"] = time.time()
-        _atomic_write_json(STATE_PATH, state)
-        return state
-    finally:
-        try:
-            if locked:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        except Exception:
-            pass
-        os.close(lock_fd)
-
-
-def append_event(event: dict[str, Any]) -> None:
-    """Append a structured event to events.jsonl and keep the file bounded."""
-    ensure_runtime_dir()
-    payload = {"ts": time.time(), **event}
-    line = json.dumps(payload, ensure_ascii=False) + "\n"
-    lock_fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locked = True
-        except BlockingIOError:
-            locked = False
-        with EVENTS_PATH.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-        try:
-            if EVENTS_PATH.stat().st_size > 120_000:
-                lines = EVENTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
-                EVENTS_PATH.write_text("\n".join(lines[-MAX_EVENTS:]) + "\n", encoding="utf-8")
-        except OSError:
-            pass
-    finally:
-        if locked:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            except Exception:
-                pass
-        os.close(lock_fd)
+        data = json.load(fh)
+    _ROSTER_CACHE = (key, data)
+    return data
 
 
 def read_events(limit: int = 40) -> list[dict[str, Any]]:
+    """Read the most recent JSONL events from the last 64 KiB of events.jsonl."""
     try:
-        lines = EVENTS_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
+        with EVENTS_PATH.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            if st.st_size > EVENTS_TAIL_BYTES:
+                fh.seek(st.st_size - EVENTS_TAIL_BYTES)
+                fh.readline()  # discard partial first line
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         return []
     out: list[dict[str, Any]] = []
     for raw in lines[-max(1, limit):]:
+        if not raw.strip():
+            continue
         try:
             obj = json.loads(raw)
             if isinstance(obj, dict):
@@ -182,86 +106,8 @@ def read_events(limit: int = 40) -> list[dict[str, Any]]:
 
 def infer_agent_from_tool(tool_name: str, args: dict[str, Any] | None = None) -> tuple[str, str, str]:
     """Return (agent_id, event_kind, short_label) for a real tool call."""
-    args = args or {}
-    name = (tool_name or "").lower()
-
-    if name == "invoke_subagent":
-        role_hint = str(args.get("Role") or "").lower()
-        type_hint = str(args.get("TypeName") or "").lower()
-        target = _match_agent_hint(role_hint, fallback="") if role_hint else ""
-        if not target:
-            target = _match_agent_hint(f"{type_hint} {args.get('Prompt', '')[:120]}".lower())
-        role = str(args.get("Role") or args.get("TypeName") or target)[:32]
-        return target, "dispatch", f"Délégation : {role}"
-
-    if name == "send_message":
-        msg = str(args.get("Message", ""))[:60]
-        hint = msg.lower()
-        target = _match_agent_hint(hint) if any(k in hint for k in ("revue", "approuv", "corriger", "test", "context", "reformul")) else "devil-advocate"
-        return target, "review", "Échange inter-bureaux"
-
-    if name in ("edit_file", "write_file"):
-        path = str(args.get("Path", ""))
-        base = os.path.basename(path)
-        if "test_" in base or "/tests/" in path:
-            return "qa-verifier", "tool", f"Test : {base}"
-        if base in ("AGENTS.md", "README.md") or "handoff" in base.lower():
-            return "memory-scribe", "context", f"Note : {base}"
-        if "/agents/" in path and base.endswith(".md"):
-            return "systems-architect", "tool", f"Agent : {base}"
-        if _UI_HINT_RE.search(path):
-            return "dev-ui", "tool", f"UI : {base}"
-        if _OPS_HINT_RE.search(path):
-            return "dev-ops", "tool", f"Config : {base}"
-        return "dev-builder", "tool", f"Code : {base}"
-
-    if name == "read_file":
-        path = str(args.get("Path", ""))
-        base = os.path.basename(path)
-        if _CTX_HINT_RE.search(path):
-            return "context-optimizer", "context", f"Audit : {base}"
-        return "scout-researcher", "tool", f"Lecture : {base}"
-
-    if name == "search_web":
-        query = str(args.get("query", ""))[:32]
-        return "scout-researcher", "tool", f"Web : {query}"
-
-    if name == "run_command":
-        cmd = str(args.get("CommandLine", ""))
-        summary = str(args.get("toolSummary") or cmd.strip().split("\n")[0])[:36]
-        if _CTX_HINT_RE.search(cmd) and "grep" not in cmd:
-            return "context-optimizer", "context", f"Contexte : {summary}"
-        if _QA_HINT_RE.search(cmd):
-            return "qa-verifier", "review", f"Vérif : {summary}"
-        if _OPS_HINT_RE.search(cmd):
-            return "dev-ops", "tool", f"Ops : {summary}"
-        return "dev-builder", "tool", f"Cmd : {summary}"
-
-    if name in ("update_steps", "ask_question", "manage_subagents"):
-        return "ceo", "dispatch", f"Pilotage : {name}"
-
-    return "ceo", "tool", f"Outil : {name}"
-
-
-def _match_agent_hint(text: str, fallback: str = "dev-builder") -> str:
-    rules = [
-        (("prompt-refiner", "reformul", "cadrage", "brief", "solène"), "prompt-refiner"),
-        (("scope-guardian", "scope", "périmètre", "sur-ingénierie", "théo"), "scope-guardian"),
-        (("scout-researcher", "research", "scout", "éclaireur", "explore", "kael"), "scout-researcher"),
-        (("systems-architect", "architect", "architecture", "noé"), "systems-architect"),
-        (("dev-ui", "ui", "css", "gtk", "waybar", "cairo", "visual", "mila"), "dev-ui"),
-        (("dev-ops", "ops", "infra", "hyprland", "systemd", "docker", "samir"), "dev-ops"),
-        (("devil-advocate", "devil", "critic", "avocat", "review", "revue", "marcus"), "devil-advocate"),
-        (("qa-verifier", "qa", "test", "verifier", "vérif", "chloé"), "qa-verifier"),
-        (("context-optimizer", "context", "token", "compact", "iris"), "context-optimizer"),
-        (("memory-scribe", "memory", "scribe", "handoff", "archiv", "victor"), "memory-scribe"),
-        (("usage-auditor", "usage", "auditeur", "quota", "coût", "cost", "finops", "damien"), "usage-auditor"),
-        (("model-router", "router", "routage", "modèles", "inès"), "model-router"),
-    ]
-    for keywords, agent_id in rules:
-        if any(kw in text for kw in keywords):
-            return agent_id
-    return fallback
+    agent_id, kind, label, _source = route_tool_to_agent(tool_name, args)
+    return agent_id, kind, label
 
 
 def parse_iso_timestamp(value: str | None) -> float:
@@ -309,13 +155,14 @@ def context_health_bucket(input_tokens: int, size_mb: float = 0.0) -> tuple[str,
         return "critical", "Critique"
     if input_tokens >= 200_000 or size_mb >= 25.0:
         return "heavy", "Chargé"
-    if input_tokens >= 100_000 or size_mb >= 10.0:
+    if input_tokens >= 100_000 or size_mb >= HEAVY_SIZE_MB:
         return "warm", "Tiède"
     return "optimal", "Optimal"
 
 
 def parse_transcript_metrics(conv_id: str, transcript_path: str | Path | None = None) -> dict[str, Any]:
-    path = Path(transcript_path) if transcript_path else (BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl")
+    cid = (conv_id or "").strip()
+    path = Path(transcript_path) if transcript_path else (BRAIN_DIR / cid / ".system_generated" / "logs" / "transcript.jsonl")
     result: dict[str, Any] = {
         "exists": False,
         "input_tokens": 0,
@@ -330,10 +177,17 @@ def parse_transcript_metrics(conv_id: str, transcript_path: str | Path | None = 
         "health": "optimal",
         "health_label": "Optimal",
     }
+    if not cid and not transcript_path:
+        return result
     if not path.is_file():
         return result
     try:
         st = path.stat()
+        cache_key = (str(path), st.st_size, st.st_mtime_ns)
+        with _TRANSCRIPT_METRICS_LOCK:
+            cached = _TRANSCRIPT_METRICS_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
         result["exists"] = True
         result["transcript_bytes"] = st.st_size
         result["last_activity_ts"] = st.st_mtime
@@ -381,7 +235,31 @@ def parse_transcript_metrics(conv_id: str, transcript_path: str | Path | None = 
     level, label = context_health_bucket(result["input_tokens"] + result["cache_read_tokens"])
     result["health"] = level
     result["health_label"] = label
+    with _TRANSCRIPT_METRICS_LOCK:
+        if len(_TRANSCRIPT_METRICS_CACHE) >= _TRANSCRIPT_CACHE_MAX:
+            _TRANSCRIPT_METRICS_CACHE.pop(next(iter(_TRANSCRIPT_METRICS_CACHE)))
+        _TRANSCRIPT_METRICS_CACHE[cache_key] = dict(result)
     return result
+
+
+def is_expected_pid(pid: int, needle: str) -> bool:
+    """Verify that pid is alive and its /proc cmdline contains needle."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not needle:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        cmdline = (
+            Path(f"/proc/{pid}/cmdline")
+            .read_bytes()
+            .replace(b"\x00", b" ")
+            .decode("utf-8", errors="replace")
+        )
+    except OSError:
+        return False
+    return needle in cmdline
 
 
 def find_running_agy_processes() -> dict[str, list[dict[str, Any]]]:
@@ -429,12 +307,17 @@ def _conversation_size_bytes(conv_id: str) -> int:
     return total
 
 
-def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
-    """Fast read-only conversation list enriched with sizes, run state, and metrics."""
+def _list_conversations_raw(
+    limit: int = 100,
+    state: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, tuple[bool, bool]]]:
+    """Read-only SQLite + /proc conversation scan returning rows and DB active flags."""
     running_procs = find_running_agy_processes()
-    state = load_state()
-    state_sessions = state.get("sessions", {}) if isinstance(state.get("sessions"), dict) else {}
+    st_obj = state if state is not None else load_state()
+    state_sessions = st_obj.get("sessions", {}) if isinstance(st_obj.get("sessions"), dict) else {}
     rows: list[dict[str, Any]] = []
+    db_flags: dict[str, tuple[bool, bool]] = {}
+    now = time.time()
 
     if SUMMARIES_DB.is_file():
         uri = f"file:{SUMMARIES_DB}?mode=ro"
@@ -460,11 +343,13 @@ def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
                     mod_ts = parse_iso_timestamp(row["last_modified_time"])
                     db_status = str(row["status"] or "")
                     is_running_db = "RUNNING" in db_status and not row["killed"]
+                    not_fully_idle = bool(row["not_fully_idle"])
+                    db_flags[cid] = (is_running_db, not_fully_idle)
                     sess = state_sessions.get(cid, {}) if isinstance(state_sessions.get(cid), dict) else {}
-                    sess_recent = (time.time() - float(sess.get("updated_at", 0) or 0)) < 180
+                    sess_recent = (now - float(sess.get("updated_at", 0) or 0)) < 180
                     is_running_hook = bool(sess.get("active")) and sess_recent
                     procs = running_procs.get(cid.lower(), [])
-                    is_active = bool(is_running_db or is_running_hook or row["not_fully_idle"] or procs)
+                    is_active = bool(is_running_db or is_running_hook or not_fully_idle or procs)
                     agent_id = str(row["agent_name"] or sess.get("agent_id") or "")
                     title = str(row["title"] or row["preview"] or cid[:8]).strip()
                     if len(title) > 90:
@@ -501,6 +386,12 @@ def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
         except sqlite3.Error:
             pass
 
+    return rows, db_flags
+
+
+def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
+    """Fast read-only conversation list enriched with sizes, run state, and metrics."""
+    rows, _flags = _list_conversations_raw(limit=limit)
     return rows
 
 
@@ -594,6 +485,112 @@ def get_cached_quota() -> dict[str, Any]:
     return {"ok": False, "updated_at": 0.0, "error": "", "gemini": {}, "third_party": {}}
 
 
+def _parse_reset_in_hours(reset_in: str | None) -> float | None:
+    """Parse a compact French countdown ('4h38', '6j23h', '12m', '30s', 'maintenant') into hours."""
+    if not reset_in:
+        return None
+    raw = str(reset_in).strip().lower()
+    if not raw:
+        return None
+    if raw == "maintenant":
+        return 0.0
+    match = _RESET_IN_RE.fullmatch(raw)
+    if not match or not any(match.groups()):
+        return None
+    days = int(match.group(1) or 0)
+    hours = int(match.group(2) or 0)
+    mins = int(match.group(3) or match.group(4) or 0)
+    secs = int(match.group(5) or 0)
+    return days * 24.0 + hours + (mins / 60.0) + (secs / 3600.0)
+
+
+def compute_quota_pace(
+    remaining_pct: float | None,
+    reset_in: str | None,
+    window_hours: float,
+) -> dict[str, Any]:
+    """Estimate quota burn pace with Bayesian shrinkage when elapsed_ratio < 0.15."""
+    unknown: dict[str, Any] = {
+        "pace": "unknown",
+        "projected_used_pct": None,
+        "eta_hours": None,
+        "label": "Indéterminé",
+    }
+    if (
+        remaining_pct is None
+        or isinstance(remaining_pct, bool)
+        or not isinstance(remaining_pct, (int, float))
+        or not math.isfinite(float(remaining_pct))
+        or isinstance(window_hours, bool)
+        or not math.isfinite(float(window_hours))
+        or float(window_hours) <= 0.0
+    ):
+        return unknown
+    rem_hours = _parse_reset_in_hours(reset_in)
+    if rem_hours is None:
+        return unknown
+
+    win_h = float(window_hours)
+    rem_pct = max(0.0, min(100.0, float(remaining_pct)))
+    used_pct = 100.0 - rem_pct
+    rem_hours = max(0.0, min(win_h, rem_hours))
+    elapsed_hours = win_h - rem_hours
+    elapsed_ratio = elapsed_hours / win_h
+
+    if rem_pct <= 0.0:
+        eff_rate = (used_pct / 100.0) / max(elapsed_ratio, _QUOTA_SHRINK_PRIOR_RATIO)
+        projected = max(100.0, round(eff_rate * 100.0, 1))
+        return {"pace": "critical", "projected_used_pct": projected, "eta_hours": 0.0, "label": "Épuisé"}
+
+    if used_pct <= 0.0:
+        return {"pace": "ok", "projected_used_pct": 0.0, "eta_hours": None, "label": "Stable (0% proj.)"}
+
+    used_ratio = used_pct / 100.0
+    if elapsed_ratio < _QUOTA_SHRINK_PRIOR_RATIO:
+        eff_rate = (used_ratio + _QUOTA_SHRINK_PRIOR_RATIO) / (elapsed_ratio + _QUOTA_SHRINK_PRIOR_RATIO)
+    else:
+        eff_rate = used_ratio / elapsed_ratio
+
+    projected = round(eff_rate * 100.0, 1)
+    burn_pct_per_h = (eff_rate * 100.0) / win_h
+    eta_hours = round(rem_pct / burn_pct_per_h, 1) if burn_pct_per_h > 0.0 else None
+
+    if projected >= 130.0:
+        pace = "critical"
+        label = f"Critique ({projected:.0f}% proj.)"
+    elif projected >= 105.0:
+        pace = "warn"
+        label = f"Tendu ({projected:.0f}% proj.)"
+    else:
+        pace = "ok"
+        label = f"Stable ({projected:.0f}% proj.)"
+    return {
+        "pace": pace,
+        "projected_used_pct": projected,
+        "eta_hours": eta_hours,
+        "label": label,
+    }
+
+
+def _enrich_usage_quota_and_pace(summary: dict[str, Any]) -> dict[str, Any]:
+    out = dict(summary)
+    quota = get_cached_quota()
+    gem = quota.get("gemini") if isinstance(quota.get("gemini"), dict) else {}
+    out["quota"] = quota
+    out["gemini_5h_pace"] = compute_quota_pace(
+        gem.get("five_hour_remaining_pct"),
+        gem.get("five_hour_reset_in"),
+        5.0,
+    )
+    out["gemini_7d_pace"] = compute_quota_pace(
+        gem.get("weekly_remaining_pct"),
+        gem.get("weekly_reset_in"),
+        168.0,
+    )
+    out["subagent_calls"] = int(out.get("subagent_calls", 0) or 0)
+    return out
+
+
 def refresh_account_quota(force: bool = False) -> dict[str, Any]:
     """Fetch official account quota via `agy usage --json` and atomically update cache."""
     now = time.time()
@@ -626,20 +623,148 @@ def refresh_account_quota(force: bool = False) -> dict[str, Any]:
         return existing
 
     try:
-        ensure_runtime_dir()
-        fd, tmp_name = tempfile.mkstemp(prefix=".quota.", dir=str(RUNTIME_DIR))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(parsed, fh, ensure_ascii=False)
-            os.replace(tmp_name, QUOTA_CACHE_PATH)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
+        _atomic_write_json(QUOTA_CACHE_PATH, parsed)
     except OSError:
         pass
     return parsed
+
+
+def _load_usage_incr_cache() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(USAGE_INCR_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("files"), dict):
+            return data["files"]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _scan_transcript_usage_incremental(
+    tf: Path,
+    mtime: float,
+    prev: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Incrementally parse PLANNER_RESPONSE lines using (inode, size, offset, partial)."""
+    try:
+        st = tf.stat()
+    except OSError:
+        return None
+
+    inode = int(st.st_ino)
+    size = int(st.st_size)
+    can_reuse = (
+        isinstance(prev, dict)
+        and int(prev.get("inode", -1)) == inode
+        and size >= int(prev.get("offset", 0))
+    )
+    if can_reuse and size == int(prev.get("size", -1)):
+        return prev
+
+    if can_reuse and (size - int(prev.get("offset", 0))) <= _USAGE_MAX_READ_BYTES:
+        start_offset = int(prev.get("offset", 0))
+        entry: dict[str, Any] = {
+            "inode": inode,
+            "size": size,
+            "offset": start_offset,
+            "partial": bool(prev.get("partial", False)),
+            "inp": int(prev.get("inp", 0)),
+            "cache": int(prev.get("cache", 0)),
+            "out": int(prev.get("out", 0)),
+            "calls": int(prev.get("calls", 0)),
+            "tools": int(prev.get("tools", 0)),
+            "subagent_calls": int(prev.get("subagent_calls", 0)),
+            "model": str(prev.get("model") or ""),
+            "by_model": {k: dict(v) for k, v in (prev.get("by_model") or {}).items() if isinstance(v, dict)},
+            "by_day": {k: int(v) for k, v in (prev.get("by_day") or {}).items()},
+        }
+    else:
+        start_offset = 0
+        entry = {
+            "inode": inode,
+            "size": size,
+            "offset": 0,
+            "partial": False,
+            "inp": 0,
+            "cache": 0,
+            "out": 0,
+            "calls": 0,
+            "tools": 0,
+            "subagent_calls": 0,
+            "model": "",
+            "by_model": {},
+            "by_day": {},
+        }
+
+    try:
+        with tf.open("rb") as fh:
+            if start_offset == 0 and size > _USAGE_MAX_READ_BYTES:
+                fh.seek(size - _USAGE_MAX_READ_BYTES)
+                fh.readline()  # discard partial first line
+                start_offset = fh.tell()
+            else:
+                fh.seek(start_offset)
+            raw = fh.read()
+    except OSError:
+        return None
+
+    last_nl = raw.rfind(b"\n")
+    if last_nl == -1:
+        entry["offset"] = start_offset
+        entry["partial"] = bool(raw)
+        return entry
+
+    complete = raw[: last_nl + 1]
+    entry["offset"] = start_offset + last_nl + 1
+    entry["partial"] = (last_nl + 1) < len(raw)
+
+    by_model: dict[str, dict[str, int]] = entry["by_model"]
+    by_day: dict[str, int] = entry["by_day"]
+    for line in complete.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "PLANNER_RESPONSE":
+            continue
+        inp = obj.get("input_tokens")
+        cac = obj.get("cache_read_tokens")
+        out = obj.get("output_tokens")
+        inp_v = inp if isinstance(inp, int) and inp >= 0 else 0
+        cac_v = cac if isinstance(cac, int) and cac >= 0 else 0
+        out_v = out if isinstance(out, int) and out >= 0 else 0
+        tcs = obj.get("tool_calls")
+        tc_v = len(tcs) if isinstance(tcs, list) else 0
+        sub_v = (
+            sum(1 for tc in tcs if isinstance(tc, dict) and str(tc.get("name") or "").lower() == "invoke_subagent")
+            if isinstance(tcs, list)
+            else 0
+        )
+        model = str(obj.get("model") or "inconnu")
+        if model and model != "inconnu":
+            entry["model"] = model
+
+        entry["inp"] += inp_v
+        entry["cache"] += cac_v
+        entry["out"] += out_v
+        entry["calls"] += 1
+        entry["tools"] += tc_v
+        entry["subagent_calls"] += sub_v
+
+        rec = by_model.setdefault(
+            model, {"calls": 0, "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
+        )
+        rec["calls"] += 1
+        rec["input_tokens"] += inp_v
+        rec["cache_read_tokens"] += cac_v
+        rec["output_tokens"] += out_v
+
+        ts = parse_iso_timestamp(obj.get("created_at")) or mtime
+        day_key = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%d")
+        by_day[day_key] = by_day.get(day_key, 0) + inp_v + cac_v + out_v
+
+    return entry
 
 
 def collect_usage_summary(
@@ -648,7 +773,7 @@ def collect_usage_summary(
     max_sessions: int = 40,
     use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Aggregate real multi-session token, model, and tool-call usage from transcripts."""
+    """Aggregate real multi-session token, model, tool-call, and subagent usage incrementally."""
     now = time.time()
     cache_enabled = bool(use_cache and brain_dir is None)
     if cache_enabled and USAGE_CACHE_PATH.is_file():
@@ -656,9 +781,8 @@ def collect_usage_summary(
             age = now - USAGE_CACHE_PATH.stat().st_mtime
             if 0 <= age < USAGE_CACHE_TTL:
                 cached = json.loads(USAGE_CACHE_PATH.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and "total_prompt_tokens" in cached:
-                    cached["quota"] = get_cached_quota()
-                    return cached
+                if isinstance(cached, dict) and "total_prompt_tokens" in cached and "subagent_calls" in cached:
+                    return _enrich_usage_quota_and_pace(cached)
         except (OSError, json.JSONDecodeError):
             pass
 
@@ -669,20 +793,24 @@ def collect_usage_summary(
         m = str(ag.get("model") or "inherit")
         roster_models[m] = roster_models.get(m, 0) + 1
 
-    today_start = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    ).timestamp()
-    week_start = now - (7 * 86400)
+    today_dt = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc).date()
+    today_key = today_dt.isoformat()
+    week_cutoff_key = (today_dt - dt.timedelta(days=6)).isoformat()
+    prune_cutoff_key = (today_dt - dt.timedelta(days=8)).isoformat()
 
     total_inp = 0
     total_cache = 0
     total_out = 0
     total_calls = 0
     total_tool_calls = 0
+    total_subagent_calls = 0
     today_tokens = 0
     last_7d_tokens = 0
     by_model: dict[str, dict[str, int]] = {}
     session_rows: list[dict[str, Any]] = []
+
+    prev_files = _load_usage_incr_cache() if cache_enabled else {}
+    next_files: dict[str, dict[str, Any]] = {}
 
     candidates: list[tuple[float, Path]] = []
     if target_brain.is_dir():
@@ -692,86 +820,49 @@ def collect_usage_summary(
             except OSError:
                 continue
     candidates.sort(key=lambda item: item[0], reverse=True)
-    candidates = candidates[:max(1, max_sessions)]
+    candidates = candidates[: max(1, max_sessions)]
 
     for mtime, tf in candidates:
         conv_id = tf.parents[2].name
-        try:
-            st = tf.stat()
-            with tf.open("rb") as fh:
-                if st.st_size > 2_000_000:
-                    fh.seek(st.st_size - 2_000_000)
-                    fh.readline()
-                chunk = fh.read().decode("utf-8", errors="replace")
-        except OSError:
+        key = str(tf)
+        entry = _scan_transcript_usage_incremental(tf, mtime, prev_files.get(key))
+        if entry is None:
             continue
+        entry["by_day"] = {d: v for d, v in entry["by_day"].items() if d >= prune_cutoff_key}
+        next_files[key] = entry
 
-        s_inp = 0
-        s_cache = 0
-        s_out = 0
-        s_calls = 0
-        s_tools = 0
-        s_model = ""
-        for line in chunk.splitlines():
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(obj, dict) or obj.get("type") != "PLANNER_RESPONSE":
-                continue
-            inp = obj.get("input_tokens")
-            cac = obj.get("cache_read_tokens")
-            out = obj.get("output_tokens")
-            inp_v = inp if isinstance(inp, int) and inp >= 0 else 0
-            cac_v = cac if isinstance(cac, int) and cac >= 0 else 0
-            out_v = out if isinstance(out, int) and out >= 0 else 0
-            tcs = obj.get("tool_calls")
-            tc_v = len(tcs) if isinstance(tcs, list) else 0
-            model = str(obj.get("model") or "inconnu")
-            if model and model != "inconnu":
-                s_model = model
-
-            s_inp += inp_v
-            s_cache += cac_v
-            s_out += out_v
-            s_calls += 1
-            s_tools += tc_v
-
-            rec = by_model.setdefault(
+        if entry["calls"] <= 0:
+            continue
+        total_inp += entry["inp"]
+        total_cache += entry["cache"]
+        total_out += entry["out"]
+        total_calls += entry["calls"]
+        total_tool_calls += entry["tools"]
+        total_subagent_calls += entry["subagent_calls"]
+        today_tokens += int(entry["by_day"].get(today_key, 0))
+        last_7d_tokens += sum(int(v) for d, v in entry["by_day"].items() if d >= week_cutoff_key)
+        for model, rec in entry["by_model"].items():
+            agg = by_model.setdefault(
                 model, {"calls": 0, "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
             )
-            rec["calls"] += 1
-            rec["input_tokens"] += inp_v
-            rec["cache_read_tokens"] += cac_v
-            rec["output_tokens"] += out_v
+            agg["calls"] += int(rec.get("calls", 0))
+            agg["input_tokens"] += int(rec.get("input_tokens", 0))
+            agg["cache_read_tokens"] += int(rec.get("cache_read_tokens", 0))
+            agg["output_tokens"] += int(rec.get("output_tokens", 0))
 
-            ts = parse_iso_timestamp(obj.get("created_at")) or mtime
-            turn_tok = inp_v + cac_v + out_v
-            if ts >= today_start:
-                today_tokens += turn_tok
-            if ts >= week_start:
-                last_7d_tokens += turn_tok
-
-        if s_calls > 0:
-            total_inp += s_inp
-            total_cache += s_cache
-            total_out += s_out
-            total_calls += s_calls
-            total_tool_calls += s_tools
-            session_rows.append(
-                {
-                    "id": conv_id,
-                    "input_tokens": s_inp,
-                    "cache_read_tokens": s_cache,
-                    "output_tokens": s_out,
-                    "prompt_tokens": s_inp + s_cache,
-                    "calls": s_calls,
-                    "tool_calls": s_tools,
-                    "model": s_model or "inconnu",
-                }
-            )
+        session_rows.append(
+            {
+                "id": conv_id,
+                "input_tokens": entry["inp"],
+                "cache_read_tokens": entry["cache"],
+                "output_tokens": entry["out"],
+                "prompt_tokens": entry["inp"] + entry["cache"],
+                "calls": entry["calls"],
+                "tool_calls": entry["tools"],
+                "subagent_calls": entry["subagent_calls"],
+                "model": entry["model"] or "inconnu",
+            }
+        )
 
     session_rows.sort(key=lambda r: r["input_tokens"] + r["output_tokens"], reverse=True)
     total_prompt = total_inp + total_cache
@@ -790,6 +881,7 @@ def collect_usage_summary(
         "sessions_scanned": len(session_rows),
         "total_calls": total_calls,
         "total_tool_calls": total_tool_calls,
+        "subagent_calls": total_subagent_calls,
         "total_input_tokens": total_inp,
         "total_cache_read_tokens": total_cache,
         "total_prompt_tokens": total_prompt,
@@ -802,31 +894,139 @@ def collect_usage_summary(
         "top_sessions": session_rows[:3],
         "level": level,
         "level_label": label,
-        "quota": get_cached_quota(),
     }
     if cache_enabled:
         try:
-            ensure_runtime_dir()
-            fd, tmp_name = tempfile.mkstemp(prefix=".usage.", dir=str(RUNTIME_DIR))
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(summary, fh, ensure_ascii=False)
-                os.replace(tmp_name, USAGE_CACHE_PATH)
-            except Exception:
-                try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
+            _atomic_write_json(USAGE_INCR_PATH, {"version": 1, "files": next_files})
+            _atomic_write_json(USAGE_CACHE_PATH, summary)
         except OSError:
             pass
-    return summary
+    return _enrich_usage_quota_and_pace(summary)
 
 
-def collect_snapshot() -> dict[str, Any]:
-    """Unified telemetry snapshot consumed by Waybar, Wallpaper, Control Panel, and CLI."""
+def _wallpaper_is_running() -> bool:
+    pid_file = RUNTIME_DIR / "wallpaper.pid"
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    return is_expected_pid(pid, "openspace_wallpaper.py")
+
+
+def _fmt_quota_pct(val: object) -> str:
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return "n/a"
+    return f"{float(val):.0f}%"
+
+
+def write_waybar_cache(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Build and atomically write Waybar's compact JSON cache using HEAVY_SIZE_MB."""
+    active = int(snapshot.get("active_conversation_count", 0) or 0)
+    total = int(snapshot.get("conversation_count", 0) or 0)
+    heavy = int(snapshot.get("heavy_count", 0) or 0)
+    demo = bool(snapshot.get("demo_mode", False))
+    private = bool(snapshot.get("privacy_mode", False))
+    ctx = snapshot.get("context") if isinstance(snapshot.get("context"), dict) else {}
+    usage = snapshot.get("usage") if isinstance(snapshot.get("usage"), dict) else {}
+    quota = usage.get("quota") if isinstance(usage.get("quota"), dict) else {}
+    wp_on = _wallpaper_is_running()
+
+    if active > 0:
+        text, cls = f"󰚩 {active}", "active"
+    elif demo:
+        text, cls = "󰚩 ✦", "demo"
+    elif heavy > 0:
+        text, cls = "󰚩", "heavy"
+    else:
+        text, cls = "󰚩", "idle"
+
+    mode_lbl = "Simulation" if demo else ("Privé" if private else "En direct")
+    lines = [
+        f"AGY OpenSpace HQ  ({mode_lbl})",
+        f"Conversations : {active} active(s) / {total} total ({snapshot.get('total_size_mb', 0)} MB)",
+        f"Contexte : {format_tokens(int(ctx.get('total_prompt_tokens', 0) or 0))} tok. • "
+        f"Cache {float(ctx.get('cache_hit_pct', 0.0) or 0.0):.0f}% • {ctx.get('health_label', 'Optimal')}",
+        f"Bureaux actifs : {int(snapshot.get('active_agent_count', 0) or 0)} / {len(snapshot.get('agents') or {})}",
+    ]
+    if quota.get("ok"):
+        gem = quota.get("gemini") if isinstance(quota.get("gemini"), dict) else {}
+        five_h_raw = gem.get("five_hour_remaining_pct")
+        weekly_raw = gem.get("weekly_remaining_pct")
+        pace5 = usage.get("gemini_5h_pace") if isinstance(usage.get("gemini_5h_pace"), dict) else {}
+        pace_suffix = (
+            f" ({pace5['label']})"
+            if five_h_raw is not None and pace5.get("pace") in ("warn", "critical") and pace5.get("label")
+            else ""
+        )
+        lines.append(
+            f"Quotas Gemini : 5h {_fmt_quota_pct(five_h_raw)}{pace_suffix}  •  "
+            f"7j {_fmt_quota_pct(weekly_raw)}"
+        )
+    lines.append(f"Fond OpenSpace : {'Actif' if wp_on else 'Masqué'}")
+    if heavy > 0:
+        lines.append(f"⚠ {heavy} conversation(s) lourde(s) ≥ {int(HEAVY_SIZE_MB)} MB à compacter")
+    lines += [
+        "",
+        "• Clic gauche : Ouvrir le Centre de contrôle",
+        "• Clic droit : Afficher / Masquer l'OpenSpace",
+        "• Clic milieu : Nouvelle session CEO",
+    ]
+    payload = {"text": text, "tooltip": "\n".join(lines), "class": cls}
+    try:
+        _atomic_write_json(WAYBAR_CACHE_PATH, {"ts": time.time(), "json": payload})
+    except OSError:
+        pass
+    return payload
+
+
+def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
+    """Unified telemetry snapshot with 10s slow cache (/proc, SQLite, usage) and fresh state/events."""
+    global _SNAPSHOT_SLOW_CACHE
     roster = load_roster()
     state = load_state()
-    conversations = list_conversations(limit=60)
+    events = read_events(limit=35)
+    privacy_mode = bool(state.get("privacy_mode", False))
+    now = time.time()
+    mono = time.monotonic()
+
+    cache_key = (SUMMARIES_DB, CONVERSATIONS_DIR, BRAIN_DIR, ROSTER_PATH)
+    slow = _SNAPSHOT_SLOW_CACHE
+    if (
+        not force_refresh
+        and slow is not None
+        and slow.get("key") == cache_key
+        and (mono - float(slow.get("ts", 0.0))) < SNAPSHOT_SLOW_TTL
+    ):
+        raw_convs = slow["raw_convs"]
+        db_flags = slow["db_flags"]
+        usage = _enrich_usage_quota_and_pace(slow["usage"])
+    else:
+        raw_convs, db_flags = _list_conversations_raw(limit=60, state=state)
+        usage_fresh = collect_usage_summary(roster=roster)
+        _SNAPSHOT_SLOW_CACHE = {
+            "ts": mono,
+            "key": cache_key,
+            "raw_convs": raw_convs,
+            "db_flags": db_flags,
+            "usage": usage_fresh,
+        }
+        usage = usage_fresh
+
+    state_sessions = state.get("sessions", {}) if isinstance(state.get("sessions"), dict) else {}
+    conversations: list[dict[str, Any]] = []
+    for raw_c in raw_convs:
+        c = dict(raw_c)
+        cid = c["id"]
+        is_running_db, not_fully_idle = db_flags.get(cid, (False, False))
+        sess = state_sessions.get(cid, {}) if isinstance(state_sessions.get(cid), dict) else {}
+        sess_recent = (now - float(sess.get("updated_at", 0) or 0)) < 180
+        is_running_hook = bool(sess.get("active")) and sess_recent
+        c["is_active"] = bool(is_running_db or is_running_hook or not_fully_idle or c.get("has_process"))
+        c["modified_rel"] = format_relative_time(float(c.get("modified_ts", 0.0) or 0.0))
+        if privacy_mode:
+            c["title"] = redact_for_privacy(str(c.get("title") or ""), True)
+        conversations.append(c)
+
     active_convs = [c for c in conversations if c["is_active"]]
     total_size_mb = round(sum(c["size_mb"] for c in conversations), 1)
     heavy_convs = [c for c in conversations if not c["is_active"] and c["size_mb"] >= HEAVY_SIZE_MB]
@@ -843,7 +1043,6 @@ def collect_snapshot() -> dict[str, Any]:
     ctx_health, ctx_health_label = context_health_bucket(total_prompt_tokens, focus_size)
 
     # Fresh agent status map (auto-decay after inactivity)
-    now = time.time()
     agent_states: dict[str, dict[str, Any]] = {}
     raw_agents = state.get("agents", {}) if isinstance(state.get("agents"), dict) else {}
     active_count = 0
@@ -863,26 +1062,46 @@ def collect_snapshot() -> dict[str, Any]:
             status = "reviewing"
         if status in ("working", "reviewing", "thinking"):
             active_count += 1
+        raw_task = str(rec.get("task") or "")
         agent_states[aid] = {
             "status": status,
-            "task": str(rec.get("task") or ""),
+            "task": redact_for_privacy(raw_task, privacy_mode),
             "updated_at": updated,
             "count": int(rec.get("count", 0) or 0),
+            "source": "real" if rec.get("source") == "real" else "inferred",
         }
 
     # Prune expired packets
-    packets = []
+    packets: list[dict[str, Any]] = []
     for pkt in state.get("active_packets", []) or []:
         if isinstance(pkt, dict) and now - float(pkt.get("ts", 0)) < 12.0:
-            packets.append(pkt)
+            pkt_copy = dict(pkt)
+            if privacy_mode:
+                pkt_copy["label"] = redact_for_privacy(str(pkt_copy.get("label") or ""), True)
+            packets.append(pkt_copy)
+
+    last_event = state.get("last_event")
+    if isinstance(last_event, dict) and privacy_mode:
+        last_event = dict(last_event)
+        last_event["label"] = redact_for_privacy(str(last_event.get("label") or ""), True)
+
+    if privacy_mode:
+        safe_events: list[dict[str, Any]] = []
+        for ev in events:
+            ev_copy = dict(ev)
+            ev_copy["label"] = redact_for_privacy(str(ev_copy.get("label") or ""), True)
+            safe_events.append(ev_copy)
+        events = safe_events
 
     return {
         "updated_at": now,
         "demo_mode": bool(state.get("demo_mode", False)),
         "wallpaper_enabled": bool(state.get("wallpaper_enabled", True)),
-        "auto_compact": bool(state.get("auto_compact", True)),
+        "privacy_mode": privacy_mode,
+        "auto_compact": bool(state.get("auto_compact", False)),
         "last_auto_compact_ts": float(state.get("last_auto_compact_ts", 0.0) or 0.0),
-        "last_auto_compact_msg": str(state.get("last_auto_compact_msg") or ""),
+        "last_auto_compact_msg": redact_for_privacy(str(state.get("last_auto_compact_msg") or ""), privacy_mode),
+        "last_auto_compact_pending": redact_for_privacy(str(state.get("last_auto_compact_pending") or ""), privacy_mode),
         "conversations": conversations,
         "conversation_count": len(conversations),
         "active_conversations": active_convs,
@@ -893,7 +1112,7 @@ def collect_snapshot() -> dict[str, Any]:
         "active_agent_count": active_count,
         "agents": agent_states,
         "packets": packets,
-        "last_event": state.get("last_event"),
+        "last_event": last_event,
         "context": {
             "focus_title": focus_conv["title"] if focus_conv else "Aucune session",
             "focus_id": focus_conv["id"] if focus_conv else "",
@@ -910,8 +1129,8 @@ def collect_snapshot() -> dict[str, Any]:
             "saturation_pct": min(100.0, round((total_prompt_tokens / CONTEXT_REF_WINDOW) * 100.0, 1)),
             "ref_window": CONTEXT_REF_WINDOW,
         },
-        "usage": collect_usage_summary(roster=roster),
-        "events": read_events(limit=35),
+        "usage": usage,
+        "events": events,
     }
 
 
@@ -987,15 +1206,27 @@ def _focus_hyprland_window(addr: str) -> bool:
     return False
 
 
-def resume_conversation(conv_id: str, title: str = "") -> tuple[bool, str]:
-    cid = conv_id.strip()
+def focus_conversation_window(conv_id: str) -> tuple[bool, str]:
+    """Validate conv_id and focus its existing Hyprland window without launching Kitty."""
+    cid = (conv_id or "").strip()
     if not UUID_RE.fullmatch(cid):
         return False, "Identifiant de conversation invalide."
     procs = find_running_agy_processes().get(cid.lower(), [])
-    if procs:
-        addr = _find_hyprland_window_for_pids({p["pid"] for p in procs})
-        if addr and _focus_hyprland_window(addr):
-            return True, f"Fenêtre existante focalisée ({title or cid[:8]})."
+    if not procs:
+        return False, "Aucun processus actif détecté pour cette conversation."
+    addr = _find_hyprland_window_for_pids({p["pid"] for p in procs})
+    if addr and _focus_hyprland_window(addr):
+        return True, f"Fenêtre existante focalisée ({cid[:8]})."
+    return False, "Fenêtre Hyprland introuvable pour cette conversation."
+
+
+def resume_conversation(conv_id: str, title: str = "") -> tuple[bool, str]:
+    cid = (conv_id or "").strip()
+    if not UUID_RE.fullmatch(cid):
+        return False, "Identifiant de conversation invalide."
+    focused, _msg = focus_conversation_window(cid)
+    if focused:
+        return True, f"Fenêtre existante focalisée ({title or cid[:8]})."
     label = (title or cid[:8])[:40]
     _launch_kitty(["agy", "--resume", cid], f"AGY • {label}", cwd=PROJECT_ROOT)
     return True, f"Reprise lancée : {label}"
@@ -1013,7 +1244,10 @@ def launch_agent(agent_id: str = "ceo", prompt: str | None = None) -> tuple[bool
 
 
 def close_conversation_process(conv_id: str) -> tuple[bool, str]:
-    procs = find_running_agy_processes().get(conv_id.lower(), [])
+    cid = (conv_id or "").strip()
+    if not UUID_RE.fullmatch(cid):
+        return False, "Identifiant de conversation invalide."
+    procs = find_running_agy_processes().get(cid.lower(), [])
     if not procs:
         return False, "Aucun processus terminal actif détecté pour cette conversation."
     stopped = 0
@@ -1023,12 +1257,14 @@ def close_conversation_process(conv_id: str) -> tuple[bool, str]:
             stopped += 1
         except OSError:
             pass
+
     def _mark_closed(st: dict[str, Any]) -> None:
-        sess = st.setdefault("sessions", {}).setdefault(conv_id, {})
+        sess = st.setdefault("sessions", {}).setdefault(cid, {})
         sess["active"] = False
         sess["updated_at"] = time.time()
+
     update_state(_mark_closed)
-    append_event({"kind": "session", "from": "ceo", "to": "context-optimizer", "label": f"Fermée : {conv_id[:8]}", "conv_id": conv_id})
+    append_event({"kind": "session", "from": "ceo", "to": "context-optimizer", "label": f"Fermée : {cid[:8]}", "conv_id": cid, "source": "inferred"})
     return True, f"{stopped} processus arrêté(s) proprement."
 
 
@@ -1064,6 +1300,20 @@ def _parse_compact_counts(output: str) -> tuple[int, int]:
     return compacted, skipped
 
 
+def _notify_nonblocking(title: str, body: str) -> None:
+    """Best-effort non-blocking desktop notification via notify-send."""
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "AGY OpenSpace HQ", title, body],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
 def compact_conversations(conv_id: str | None = None, dry_run: bool = False) -> tuple[bool, str]:
     cmd = ["agy", "conversations", "compact"]
     if dry_run:
@@ -1071,11 +1321,13 @@ def compact_conversations(conv_id: str | None = None, dry_run: bool = False) -> 
     else:
         cmd.append("-y")
     before_mb = 0.0
-    if conv_id:
-        if not UUID_RE.fullmatch(conv_id.strip()):
+    cid = ""
+    if conv_id is not None:
+        cid = conv_id.strip()
+        if not UUID_RE.fullmatch(cid):
             return False, "ID invalide."
-        cmd.append(conv_id)
-        before_mb = round(_conversation_size_bytes(conv_id) / (1024 * 1024), 2)
+        cmd.append(cid)
+        before_mb = round(_conversation_size_bytes(cid) / (1024 * 1024), 2)
     try:
         proc = subprocess.run(cmd, text=True, capture_output=True, timeout=120)
     except Exception as exc:
@@ -1086,12 +1338,12 @@ def compact_conversations(conv_id: str | None = None, dry_run: bool = False) -> 
         if "No conversations matched" in output or (n_comp == 0 and ("Skipping" in output or n_skip > 0)):
             return False, "Aucune conversation compactable (session active ou déjà compactée)."
         saved_txt = ""
-        if conv_id:
-            after_mb = round(_conversation_size_bytes(conv_id) / (1024 * 1024), 2)
+        if cid:
+            after_mb = round(_conversation_size_bytes(cid) / (1024 * 1024), 2)
             saved = max(0.0, round(before_mb - after_mb, 1))
             saved_txt = f" (-{saved:.1f} Mo)" if saved > 0 else ""
-        append_event({"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Compaction : {conv_id[:8] if conv_id else 'inactives'}{saved_txt}"})
-        return True, (f"{conv_id[:8]} compactée{saved_txt}." if conv_id else (output[-300:] or "Compaction terminée."))
+        append_event({"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Compaction : {cid[:8] if cid else 'inactives'}{saved_txt}", "source": "inferred"})
+        return True, (f"{cid[:8]} compactée{saved_txt}." if cid else (output[-300:] or "Compaction terminée."))
     return proc.returncode == 0, output[-400:] if output else "Compaction terminée."
 
 
@@ -1103,10 +1355,12 @@ def maybe_auto_compact(
 ) -> tuple[bool, str]:
     """Auto-compact idle conversations heavy by disk size OR prompt tokens (keeps backups)."""
     state = load_state()
-    if not state.get("auto_compact", True):
+    if not state.get("auto_compact", False):
         return False, "Auto-compaction désactivée."
     now = time.time()
     last_ts = float(state.get("last_auto_compact_ts", 0.0) or 0.0)
+    if state.get("last_auto_compact_pending") and (now - last_ts) < 150.0:
+        return False, "Auto-compaction déjà en cours."
     if (now - last_ts) < min_cooldown_sec:
         return False, "Cooldown auto-compaction actif."
     convs = list_conversations(limit=100)
@@ -1131,9 +1385,36 @@ def maybe_auto_compact(
         if is_heavy_mb or is_heavy_tok:
             targets.append(c)
     if not targets:
+        if state.get("last_auto_compact_pending"):
+            update_state(lambda st: st.__setitem__("last_auto_compact_pending", ""))
         return False, "Aucune nouvelle conversation inactive lourde (taille ou tokens) à compacter."
     target_ids = [c["id"] for c in targets]
     before_mb = sum(float(c["size_mb"]) for c in targets)
+    pending_msg = f"{len(targets)} conv. en cours (~{before_mb:.1f} Mo)"
+    reserved = {"ok": False, "reason": "", "pm": False}
+
+    def _reserve(st: dict[str, Any]) -> None:
+        if not st.get("auto_compact", False):
+            reserved["reason"] = "Auto-compaction désactivée."
+            return
+        cur_last_ts = float(st.get("last_auto_compact_ts", 0.0) or 0.0)
+        if st.get("last_auto_compact_pending") and (now - cur_last_ts) < 150.0:
+            reserved["reason"] = "Auto-compaction déjà en cours."
+            return
+        if (now - cur_last_ts) < min_cooldown_sec:
+            reserved["reason"] = "Cooldown auto-compaction actif."
+            return
+        reserved["ok"] = True
+        reserved["pm"] = bool(st.get("privacy_mode", False))
+        st["last_auto_compact_ts"] = now
+        st["last_auto_compact_pending"] = pending_msg
+
+    try:
+        update_state(_reserve, strict=True)
+    except TimeoutError:
+        return False, "Verrou state.json occupé."
+    if not reserved["ok"]:
+        return False, reserved["reason"] or "Auto-compaction ignorée."
     try:
         proc = subprocess.run(
             ["agy", "conversations", "compact", "-y", *target_ids],
@@ -1142,63 +1423,81 @@ def maybe_auto_compact(
             timeout=120,
         )
     except Exception as exc:
+        update_state(lambda st: st.__setitem__("last_auto_compact_pending", ""))
         return False, f"Erreur auto-compaction : {exc}"
     output = (proc.stdout or proc.stderr or "").strip()
     n_comp, n_skip = _parse_compact_counts(output)
-    post_rows = {c["id"]: c for c in list_conversations(limit=100) if c["id"] in target_ids} if proc.returncode == 0 else {}
+    post_rows = (
+        {c["id"]: c for c in list_conversations(limit=100) if c["id"] in target_ids}
+        if proc.returncode == 0 and n_comp > 0
+        else {}
+    )
     new_sizes = {cid: r["size_mb"] for cid, r in post_rows.items()}
     new_steps = {cid: int(r.get("step_count") or 0) for cid, r in post_rows.items()}
     after_mb = sum(float(r["size_mb"]) for r in post_rows.values()) if post_rows else before_mb
     saved_mb = max(0.0, round(before_mb - after_mb, 1))
     if proc.returncode != 0:
-        summary = f"Échec : {output[:80]}"
-    elif n_comp == 0 and ("No conversations matched" in output or n_skip > 0):
-        summary = f"0 compactée ({n_skip} ignorée(s))"
+        summary_raw = f"Échec : {output[:80]}"
+        summary_priv = "Échec auto-compaction"
+    elif n_comp == 0:
+        summary_raw = f"0 compactée ({n_skip} ignorée(s))" if n_skip > 0 else "0 compactée"
+        summary_priv = summary_raw
     else:
-        shown = n_comp if n_comp > 0 else len(target_ids)
         saved_txt = f" (-{saved_mb:.1f} Mo)" if saved_mb > 0 else ""
         skip_txt = f", {n_skip} ignorée(s)" if n_skip > 0 else ""
-        summary = f"{shown} conv. compactée(s){saved_txt}{skip_txt}"
+        summary_raw = f"{n_comp} conv. compactée(s){saved_txt}{skip_txt}"
+        summary_priv = summary_raw
+
+    final_pm = [reserved["pm"]]
 
     def _mut(st: dict[str, Any]) -> None:
+        pm = bool(st.get("privacy_mode", False))
+        final_pm[0] = pm
+        shown_summary = summary_priv if pm else summary_raw
         st["last_auto_compact_ts"] = now
-        st["last_auto_compact_msg"] = summary
-        if new_sizes:
+        st["last_auto_compact_msg"] = shown_summary
+        st["last_auto_compact_pending"] = ""
+        if n_comp > 0 and new_sizes:
             st.setdefault("compacted_sizes", {}).update(new_sizes)
-        if new_steps:
+        if n_comp > 0 and new_steps:
             st.setdefault("compacted_steps", {}).update(new_steps)
         agents = st.setdefault("agents", {})
         agents["context-optimizer"] = {
             "status": "done" if proc.returncode == 0 else "reviewing",
-            "task": f"Auto : {summary[:26]}",
+            "task": f"Auto : {shown_summary[:26]}",
             "updated_at": now,
             "count": int(agents.get("context-optimizer", {}).get("count", 0)) + 1,
+            "source": "inferred",
         }
         agents["memory-scribe"] = {
             "status": "done" if proc.returncode == 0 else "idle",
             "task": "Backups conservés",
             "updated_at": now,
             "count": int(agents.get("memory-scribe", {}).get("count", 0)) + 1,
+            "source": "inferred",
         }
         pkts = [p for p in (st.get("active_packets") or []) if isinstance(p, dict) and now - float(p.get("ts", 0)) < 12.0][-12:]
-        pkts.append({"from": "context-optimizer", "to": "memory-scribe", "kind": "context", "label": "Auto-compact", "ts": now})
+        pkts.append({"from": "context-optimizer", "to": "memory-scribe", "kind": "context", "label": "Auto-compact", "ts": now, "source": "inferred"})
         st["active_packets"] = pkts
-        st["last_event"] = {"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Auto-compaction : {summary}", "ts": now}
+        st["last_event"] = {"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Auto-compaction : {shown_summary}", "ts": now, "source": "inferred"}
 
     update_state(_mut)
-    append_event({"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Auto-compaction : {summary}"})
-    return proc.returncode == 0, output or summary
+    notify_summary = summary_priv if final_pm[0] else summary_raw
+    append_event({"kind": "context", "from": "context-optimizer", "to": "memory-scribe", "label": f"Auto-compaction : {notify_summary}", "source": "inferred"})
+    _notify_nonblocking("Iris • Auto-compaction", notify_summary)
+    return proc.returncode == 0, output or notify_summary
 
 
 def delete_conversation(conv_id: str) -> tuple[bool, str]:
-    if not UUID_RE.fullmatch(conv_id.strip()):
+    cid = (conv_id or "").strip()
+    if not UUID_RE.fullmatch(cid):
         return False, "ID invalide."
     try:
-        proc = subprocess.run(["agy", "conversations", "clean", "-y", conv_id], text=True, capture_output=True, timeout=30)
+        proc = subprocess.run(["agy", "conversations", "clean", "-y", cid], text=True, capture_output=True, timeout=30)
     except Exception as exc:
         return False, f"Erreur suppression : {exc}"
     output = (proc.stdout or proc.stderr or "").strip()
-    db_still_exists = (CONVERSATIONS_DIR / f"{conv_id}.db").is_file()
+    db_still_exists = (CONVERSATIONS_DIR / f"{cid}.db").is_file()
     if proc.returncode != 0:
         return False, output[-300:] or "Échec de la suppression."
     if "Skipped" in output or "No conversations matched" in output or db_still_exists:
@@ -1207,18 +1506,28 @@ def delete_conversation(conv_id: str) -> tuple[bool, str]:
             pid_txt = ", ".join(str(p) for p in cont_pids)
             return False, f"Ouverte dans un autre processus (ex. terminal agy -c, PID {pid_txt}). Fermez-le puis réessayez."
         return False, "Impossible de supprimer : conversation encore ouverte dans un autre processus."
-    append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {conv_id[:8]}"})
+    append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {cid[:8]}", "source": "inferred"})
     return True, output[-300:] if output else "Conversation supprimée."
 
 
 def archive_conversation_api(conv_id: str, archived: bool = True) -> tuple[bool, str]:
+    """Call the undocumented internal ConversationService API (requires ANTIGRAVITY_CSRF_TOKEN).
+
+    Best-effort only: depends on internal environment variables
+    (ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN) and Connect endpoint
+    `product.v1.ConversationService/UpdateConversation`, which may change
+    without notice across Antigravity versions.
+    """
+    cid = (conv_id or "").strip()
+    if not UUID_RE.fullmatch(cid):
+        return False, "Identifiant de conversation invalide."
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
     if not addr or not token:
         return False, "API ConversationService indisponible hors session agy."
     req = urllib.request.Request(
         f"http://{addr}/product.v1.ConversationService/UpdateConversation",
-        data=json.dumps({"conversationId": conv_id, "annotations": {"archived": archived}}).encode("utf-8"),
+        data=json.dumps({"conversationId": cid, "annotations": {"archived": archived}}).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "Connect-Protocol-Version": "1",

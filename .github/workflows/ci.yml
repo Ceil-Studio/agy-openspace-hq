@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install headless GI and Cairo packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-gi \
+            python3-gi-cairo \
+            gir1.2-gtk-3.0 \
+            gir1.2-pango-1.0
+
+      - name: Check shell syntax (bash -n)
+        run: |
+          bash -n scripts/install.sh scripts/uninstall.sh waybar/agentic_waybar.sh
+
+      - name: Check Python bytecode compilation (py_compile)
+        run: |
+          python3 -m py_compile bin/agentic core/*.py ui/*.py scripts/export_wallpaper.py tests/test_core.py
+
+      - name: Validate TOML and JSON configs
+        run: |
+          python3 -c '
+          import json
+          import pathlib
+          import tomllib
+
+          with open("pyproject.toml", "rb") as fh:
+              tomllib.load(fh)
+          json.loads(pathlib.Path("config/roster.json").read_text(encoding="utf-8"))
+          '
+
+      - name: Run headless unit tests
+        run: |
+          python3 -m unittest discover -s tests -v

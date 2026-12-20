@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from core.telemetry import (  # noqa: E402
+    HEAVY_SIZE_MB,
     RUNTIME_DIR,
     close_conversation_process,
     collect_snapshot,
@@ -31,45 +34,96 @@ from core.telemetry import (  # noqa: E402
     update_state,
 )
 
+try:
+    from core.telemetry import is_expected_pid  # type: ignore[attr-defined]
+except ImportError:
+    def is_expected_pid(pid: int, expected_substr: str) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        try:
+            cmdline = (
+                Path(f"/proc/{pid}/cmdline")
+                .read_bytes()
+                .replace(b"\x00", b" ")
+                .decode("utf-8", errors="ignore")
+            )
+        except OSError:
+            return False
+        return expected_substr in cmdline
+
 WALLPAPER_SCRIPT = ROOT / "ui" / "openspace_wallpaper.py"
 PANEL_SCRIPT = ROOT / "ui" / "control_panel.py"
 WALLPAPER_PID = RUNTIME_DIR / "wallpaper.pid"
 PANEL_PID = RUNTIME_DIR / "panel.pid"
 PANEL_CMD_PATH = RUNTIME_DIR / "panel_cmd.json"
+PID_EXPECTED_CMD = {
+    WALLPAPER_PID: "openspace_wallpaper.py",
+    PANEL_PID: "control_panel.py",
+}
 
 
-def _read_pid(pid_file: Path) -> int | None:
+def _read_pid(pid_file: Path, expected_cmd: str | None = None) -> int | None:
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if pid <= 0:
+            return None
         os.kill(pid, 0)
-        return pid
     except (OSError, ValueError):
         return None
+    needle = expected_cmd if expected_cmd is not None else PID_EXPECTED_CMD.get(pid_file)
+    if needle and not is_expected_pid(pid, needle):
+        return None
+    return pid
 
 
-def _stop_pid(pid_file: Path) -> bool:
-    pid = _read_pid(pid_file)
+def _is_running(pid_file: Path, expected_cmd: str) -> int | None:
+    return _read_pid(pid_file, expected_cmd=expected_cmd)
+
+
+def _stop_daemon(pid_file: Path, expected_cmd: str | None = None) -> bool:
+    pid = _read_pid(pid_file, expected_cmd=expected_cmd)
     if not pid:
         pid_file.unlink(missing_ok=True)
         return False
     try:
         os.kill(pid, signal.SIGTERM)
-        for _ in range(15):
-            time.sleep(0.05)
-            try:
-                os.kill(pid, 0)
-            except OSError:
-                break
-        pid_file.unlink(missing_ok=True)
-        return True
-    except OSError:
+    except ProcessLookupError:
         pid_file.unlink(missing_ok=True)
         return False
+    except OSError:
+        return False
+    stopped = False
+    for _ in range(15):
+        time.sleep(0.05)
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            stopped = True
+            break
+        except PermissionError:
+            pass
+        except OSError:
+            break
+    if not stopped:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            stopped = True
+        except OSError:
+            pass
+    if stopped:
+        pid_file.unlink(missing_ok=True)
+        return True
+    return False
 
 
 def _start_daemon(script: Path, pid_file: Path, extra_args: list[str] | None = None) -> int:
     ensure_runtime_dir()
-    existing = _read_pid(pid_file)
+    existing = _read_pid(pid_file, expected_cmd=script.name)
     if existing:
         return existing
     cmd = ["python3", str(script), *(extra_args or [])]
@@ -87,6 +141,10 @@ def _start_daemon(script: Path, pid_file: Path, extra_args: list[str] | None = N
 
 
 def cmd_wallpaper(action: str) -> int:
+    if action == "run":
+        ensure_runtime_dir()
+        update_state(lambda s: s.__setitem__("wallpaper_enabled", True))
+        os.execv(sys.executable, [sys.executable, str(WALLPAPER_SCRIPT)])
     if action == "start":
         update_state(lambda s: s.__setitem__("wallpaper_enabled", True))
         pid = _start_daemon(WALLPAPER_SCRIPT, WALLPAPER_PID)
@@ -94,38 +152,50 @@ def cmd_wallpaper(action: str) -> int:
         return 0
     if action == "stop":
         update_state(lambda s: s.__setitem__("wallpaper_enabled", False))
-        stopped = _stop_pid(WALLPAPER_PID)
+        stopped = _stop_daemon(WALLPAPER_PID, "openspace_wallpaper.py")
         print("OpenSpace fond d'écran masqué." if stopped else "OpenSpace était déjà arrêté.")
         return 0
     if action == "restart":
-        _stop_pid(WALLPAPER_PID)
+        if _is_running(WALLPAPER_PID, "openspace_wallpaper.py"):
+            if not _stop_daemon(WALLPAPER_PID, "openspace_wallpaper.py"):
+                print("Impossible d'arrêter l'instance OpenSpace en cours.", file=sys.stderr)
+                return 1
         time.sleep(0.15)
         update_state(lambda s: s.__setitem__("wallpaper_enabled", True))
         pid = _start_daemon(WALLPAPER_SCRIPT, WALLPAPER_PID)
         print(f"OpenSpace relancé (PID {pid})")
         return 0
     if action == "toggle":
-        if _read_pid(WALLPAPER_PID):
+        if _is_running(WALLPAPER_PID, "openspace_wallpaper.py"):
             return cmd_wallpaper("stop")
         return cmd_wallpaper("start")
-    pid = _read_pid(WALLPAPER_PID)
+    pid = _is_running(WALLPAPER_PID, "openspace_wallpaper.py")
     print(f"active (PID {pid})" if pid else "inactive")
     return 0
 
 
 def _send_panel_cmd(payload: dict) -> bool:
-    pid = _read_pid(PANEL_PID)
+    pid = _is_running(PANEL_PID, "control_panel.py")
     if not pid:
         return False
+    tmp_path: str | None = None
     try:
         ensure_runtime_dir()
-        tmp = PANEL_CMD_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, PANEL_CMD_PATH)
+        fd, tmp_path = tempfile.mkstemp(prefix=".panel_cmd.", suffix=".tmp", dir=str(RUNTIME_DIR))
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False))
+        os.replace(tmp_path, PANEL_CMD_PATH)
+        tmp_path = None
         os.kill(pid, signal.SIGUSR1)
         return True
     except OSError:
         return False
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def cmd_panel(
@@ -139,9 +209,9 @@ def cmd_panel(
     if quit_panel:
         if _send_panel_cmd({"action": "quit"}):
             return 0
-        _stop_pid(PANEL_PID)
+        _stop_daemon(PANEL_PID, "control_panel.py")
         return 0
-    if _read_pid(PANEL_PID):
+    if _is_running(PANEL_PID, "control_panel.py"):
         if toggle and not agent_id and not conv_id and not prompt:
             if _send_panel_cmd({"action": "toggle"}):
                 return 0
@@ -159,15 +229,35 @@ def cmd_panel(
     return 0
 
 
+def _update_state_strict(mutator) -> dict:
+    try:
+        params = inspect.signature(update_state).parameters
+        if "strict" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return update_state(mutator, strict=True)
+    except (TypeError, ValueError):
+        pass
+    return update_state(mutator)
+
+
 def cmd_demo(action: str) -> int:
     snap = collect_snapshot()
     cur = bool(snap.get("demo_mode", False))
     target = (not cur) if action == "toggle" else (action == "on")
-    update_state(lambda s: s.__setitem__("demo_mode", target))
-    if target and not _read_pid(WALLPAPER_PID):
+    try:
+        _update_state_strict(lambda s: s.__setitem__("demo_mode", target))
+    except TimeoutError as exc:
+        print(f"Erreur : impossible de verrouiller state.json ({exc})", file=sys.stderr)
+        return 1
+    if target and not _is_running(WALLPAPER_PID, "openspace_wallpaper.py"):
         cmd_wallpaper("start")
     print("Mode démo OpenSpace : ACTIVÉ" if target else "Mode démo OpenSpace : DÉSACTIVÉ")
     return 0
+
+
+def _fmt_quota_pct(val: object) -> str:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return f"{float(val):.1f}%"
+    return "—"
 
 
 def cmd_status(as_json: bool = False) -> int:
@@ -176,17 +266,25 @@ def cmd_status(as_json: bool = False) -> int:
         print(json.dumps(snap, ensure_ascii=False, indent=2))
         return 0
     ctx = snap["context"]
+    wp_pid = _is_running(WALLPAPER_PID, "openspace_wallpaper.py")
     print(f"=== AGY OpenSpace HQ ===")
-    print(f"Fond d'écran : {'ACTIF' if _read_pid(WALLPAPER_PID) else 'inactif'} | Mode démo : {'ON' if snap['demo_mode'] else 'OFF'}")
+    print(f"Fond d'écran : {'ACTIF' if wp_pid else 'inactif'} | Mode démo : {'ON' if snap['demo_mode'] else 'OFF'}")
     q = ((snap.get("usage") or {}).get("quota") or {})
     if q.get("ok"):
         g = q.get("gemini") or {}
         tp = q.get("third_party") or {}
-        print(f"Quotas Gemini : 5h {g.get('five_hour_remaining_pct', 0):.1f}% (↻ {g.get('five_hour_reset_in', '—')}) | 7j {g.get('weekly_remaining_pct', 0):.1f}% (↻ {g.get('weekly_reset_in', '—')})")
+        if g:
+            g5 = _fmt_quota_pct(g.get("five_hour_remaining_pct"))
+            g7 = _fmt_quota_pct(g.get("weekly_remaining_pct"))
+            r5 = g.get("five_hour_reset_in") or "—"
+            r7 = g.get("weekly_reset_in") or "—"
+            print(f"Quotas Gemini : 5h {g5} (↻ {r5}) | 7j {g7} (↻ {r7})")
         if tp:
-            print(f"Quotas Claude/GPT : 5h {tp.get('five_hour_remaining_pct', 0):.1f}% | 7j {tp.get('weekly_remaining_pct', 0):.1f}%")
+            t5 = _fmt_quota_pct(tp.get("five_hour_remaining_pct"))
+            t7 = _fmt_quota_pct(tp.get("weekly_remaining_pct"))
+            print(f"Quotas Claude/GPT : 5h {t5} | 7j {t7}")
     print(f"Conversations : {snap['conversation_count']} total | {snap['active_conversation_count']} active(s) | {snap['total_size_mb']} MB")
-    print(f"Lourdes (≥10 MB inactives) : {snap['heavy_count']}")
+    print(f"Lourdes (≥ {int(HEAVY_SIZE_MB)} MB inactives) : {snap['heavy_count']}")
     print(f"Contexte ({ctx['focus_title'][:40]}) : {format_tokens(ctx['total_prompt_tokens'])} tokens | Cache : {ctx['cache_hit_pct']:.0f}% | Santé : {ctx['health_label']}")
     print(f"Agents actifs : {snap['active_agent_count']} / {len(load_roster()['agents'])}")
     return 0
@@ -195,9 +293,47 @@ def cmd_status(as_json: bool = False) -> int:
 def cmd_list() -> int:
     snap = collect_snapshot()
     for c in snap["conversations"][:30]:
-        flag = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= 10 else "○")
+        flag = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= HEAVY_SIZE_MB else "○")
         print(f"{flag} {c['id'][:8]}  {c['size_mb']:>5.1f} MB  {c['modified_rel']:<14}  {c['title']}")
     return 0
+
+
+def _inspect_hooks_file(hooks_path: Path) -> str:
+    if hooks_path.is_symlink() and not hooks_path.exists():
+        return "LIEN CASSÉ"
+    if not hooks_path.exists():
+        return "NON INSTALLÉ"
+    try:
+        data = json.loads(hooks_path.resolve().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"JSON INVALIDE ({exc})"
+    if not isinstance(data, dict):
+        return "JSON INVALIDE (racine non-objet)"
+    entry = data.get("agy-openspace-telemetry")
+    if not isinstance(entry, dict):
+        return "NON INSTALLÉ (clé agy-openspace-telemetry absente)"
+    cmds: list[str] = []
+    for key in ("SessionStart", "PreInvocation", "PostInvocation", "Stop"):
+        for item in entry.get(key) or []:
+            if isinstance(item, dict) and isinstance(item.get("command"), str):
+                cmds.append(item["command"])
+    for key in ("PreToolUse", "PostToolUse"):
+        for matcher in entry.get(key) or []:
+            if isinstance(matcher, dict):
+                for h in matcher.get("hooks") or []:
+                    if isinstance(h, dict) and isinstance(h.get("command"), str):
+                        cmds.append(h["command"])
+    if not any("hook_handler.py" in c for c in cmds):
+        return "INCOMPLET (hook_handler.py absent)"
+    post_items = entry.get("PostInvocation")
+    has_post = isinstance(post_items, list) and any(
+        isinstance(item, dict) and "hook_handler.py" in str(item.get("command") or "")
+        for item in post_items
+    )
+    if not has_post:
+        return "INCOMPLET (PostInvocation manquant — relancer scripts/install.sh)"
+    enabled = entry.get("enabled", True)
+    return "OK (PostInvocation actif)" if enabled else "OK (désactivé : enabled=false)"
 
 
 def cmd_doctor() -> int:
@@ -209,9 +345,9 @@ def cmd_doctor() -> int:
     linked = sum(1 for a in roster["agents"] if (agent_dir / f"{a['id']}.md").exists())
     print(f"Liens globaux ~/.gemini/config/agents : {linked}/{len(roster['agents'])}")
     hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
-    hooks_ok = hooks_path.is_file() and "hook_handler.py" in hooks_path.read_text(encoding="utf-8", errors="ignore")
-    print(f"Hook télémétrie global : {'OK' if hooks_ok else 'NON INSTALLÉ'}")
-    print(f"Wallpaper PID : {_read_pid(WALLPAPER_PID) or 'arrêté'}")
+    print(f"Hook télémétrie global : {_inspect_hooks_file(hooks_path)}")
+    wp_pid = _is_running(WALLPAPER_PID, "openspace_wallpaper.py")
+    print(f"Wallpaper PID : {wp_pid or 'arrêté'}")
     return 0 if not missing else 1
 
 
@@ -237,7 +373,7 @@ def main() -> int:
     p_panel.add_argument("--quit", action="store_true", help="Fermer complètement le panneau")
 
     p_wp = sub.add_parser("wallpaper", help="Gérer le fond d'écran OpenSpace")
-    p_wp.add_argument("action", nargs="?", default="toggle", choices=["start", "stop", "restart", "toggle", "status"])
+    p_wp.add_argument("action", nargs="?", default="toggle", choices=["start", "stop", "restart", "toggle", "status", "run"])
 
     p_demo = sub.add_parser("demo", help="Activer/couper le mode simulation visuelle")
     p_demo.add_argument("action", nargs="?", default="toggle", choices=["on", "off", "toggle"])

@@ -10,11 +10,15 @@ HOOKS_FILE="${HOME}/.gemini/config/hooks.json"
 LOCAL_BIN="${HOME}/.local/bin"
 WAYBAR_DIR="${HOME}/.config/waybar"
 WAYBAR_LINK="${WAYBAR_DIR}/agentic_waybar.sh"
+SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
+SYSTEMD_UNIT_SRC="${PROJECT_ROOT}/systemd/agy-openspace-wallpaper.service"
+SYSTEMD_UNIT_DST="${SYSTEMD_USER_DIR}/agy-openspace-wallpaper.service"
 TEMPLATES_DIR="${PROJECT_ROOT}/templates"
 
 CHECK_ONLY=false
 INSTALL_DEPS=false
 SKIP_WAYBAR=false
+WITH_SYSTEMD=false
 PRINT_SNIPPETS=false
 
 usage() {
@@ -25,6 +29,7 @@ Options:
   --check           Diagnostic seul (aucune modification de $HOME)
   --install-deps    Installe les paquets Arch manquants via sudo pacman -S --needed
   --skip-waybar     Ne crée pas le lien ~/.config/waybar/agentic_waybar.sh
+  --with-systemd    Lie l'unité systemd utilisateur dans ~/.config/systemd/user/
   --print-snippets  Affiche les modèles Waybar / Hyprland (autonome sans modifier $HOME si utilisé seul)
   --help            Affiche cette aide
 EOF
@@ -35,6 +40,7 @@ while [ "$#" -gt 0 ]; do
         --check) CHECK_ONLY=true ;;
         --install-deps) INSTALL_DEPS=true ;;
         --skip-waybar) SKIP_WAYBAR=true ;;
+        --with-systemd) WITH_SYSTEMD=true ;;
         --print-snippets) PRINT_SNIPPETS=true ;;
         --help|-h)
             usage
@@ -284,7 +290,7 @@ if not isinstance(entry, dict):
     raise SystemExit(0)
 
 cmds = []
-for key in ("SessionStart", "PreInvocation", "Stop"):
+for key in ("SessionStart", "PreInvocation", "PostInvocation", "Stop"):
     for item in entry.get(key) or []:
         if isinstance(item, dict) and isinstance(item.get("command"), str):
             cmds.append(item["command"])
@@ -297,6 +303,15 @@ for key in ("PreToolUse", "PostToolUse"):
 
 if not cmds:
     print("NO_CMD")
+    raise SystemExit(0)
+post_inv = entry.get("PostInvocation")
+if not isinstance(post_inv, list) or not any(
+    isinstance(i, dict)
+    and isinstance(i.get("command"), str)
+    and "hook_handler.py" in i["command"]
+    for i in post_inv
+):
+    print("MISSING_POST_INVOCATION")
     raise SystemExit(0)
 missing = [c for c in cmds if not os.path.exists(c)]
 if missing:
@@ -325,6 +340,10 @@ PY
             echo "[MANQUANT] Commande hook introuvable (${hook_diag#MISSING_CMD:}) dans ${HOOKS_FILE}"
             CHECK_FAILED=true
             ;;
+        MISSING_POST_INVOCATION)
+            echo "[MANQUANT] Hook PostInvocation absent dans ${HOOKS_FILE} (relancez install.sh)"
+            CHECK_FAILED=true
+            ;;
         *)
             echo "[MANQUANT] Hook absent ou incomplet dans ${HOOKS_FILE} (${hook_diag})"
             CHECK_FAILED=true
@@ -337,6 +356,22 @@ PY
         echo "[MANQUANT] Script Waybar lien cassé : ${WAYBAR_LINK}"
     else
         echo "[INFO]     Script Waybar non lié : ${WAYBAR_LINK}"
+    fi
+
+    if [ -L "$SYSTEMD_UNIT_DST" ] && [ -e "$SYSTEMD_UNIT_DST" ]; then
+        echo "[OK]       Unité systemd liée : ${SYSTEMD_UNIT_DST} -> $(readlink -- "$SYSTEMD_UNIT_DST")"
+    elif [ -L "$SYSTEMD_UNIT_DST" ]; then
+        echo "[MANQUANT] Unité systemd lien cassé : ${SYSTEMD_UNIT_DST}"
+        if [ "$WITH_SYSTEMD" = true ]; then
+            CHECK_FAILED=true
+        fi
+    else
+        if [ "$WITH_SYSTEMD" = true ]; then
+            echo "[MANQUANT] Unité systemd non liée : ${SYSTEMD_UNIT_DST}"
+            CHECK_FAILED=true
+        else
+            echo "[INFO]     Unité systemd non liée : ${SYSTEMD_UNIT_DST} (option --with-systemd)"
+        fi
     fi
 
     if [[ ":${PATH}:" != *":${LOCAL_BIN}:"* ]]; then
@@ -429,6 +464,19 @@ else
     echo "[INFO] Dossier ${WAYBAR_DIR} absent : lien Waybar ignoré"
 fi
 
+# 3b. Unité systemd utilisateur (opt-in --with-systemd)
+if [ "$WITH_SYSTEMD" = true ]; then
+    if [ -f "$SYSTEMD_UNIT_SRC" ]; then
+        mkdir -p -- "$SYSTEMD_USER_DIR"
+        safe_symlink "$SYSTEMD_UNIT_SRC" "$SYSTEMD_UNIT_DST"
+        echo "[OK] Unité systemd liée : ${SYSTEMD_UNIT_DST}"
+        echo "     Activation : systemctl --user daemon-reload && systemctl --user enable --now agy-openspace-wallpaper.service"
+    else
+        echo "[ERREUR] Unité systemd introuvable : ${SYSTEMD_UNIT_SRC}" >&2
+        exit 1
+    fi
+fi
+
 # 4. Fusion atomique de agy-openspace-telemetry dans ~/.gemini/config/hooks.json
 #    - Refuse toute réécriture si JSON malformé, racine non-dict ou symlink cassé.
 #    - Préserve le symlink éventuel en écrivant sur la cible résolue (+ flush/fsync).
@@ -482,6 +530,9 @@ data["agy-openspace-telemetry"] = {
         {"type": "command", "command": handler_cmd, "timeout": 5}
     ],
     "PreInvocation": [
+        {"type": "command", "command": handler_cmd, "timeout": 5}
+    ],
+    "PostInvocation": [
         {"type": "command", "command": handler_cmd, "timeout": 5}
     ],
     "PreToolUse": [

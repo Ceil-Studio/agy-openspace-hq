@@ -6,13 +6,13 @@ Réseau d'agents et sous-agents natifs Antigravity (`agy`), pilotable depuis **W
 
 ## Fonctionnalités
 
+- **Différenciation — Diorama isométrique low-poly 100 % natif Hyprland / Waybar** : rendu vectoriel pur PyCairo sur GTK3 + `GtkLayerShell` (aucun Electron, Chromium ni WebView), verrouillé sur le *frame callback* vsync Wayland, optimisé par *dirty rects*, avec détection d'occlusion Hyprland, halos d'activité, paquets animés entre bureaux et clics directs sur les bureaux et consoles murales.
 - **7 bureaux / 14 agents spécialisés** (`ceo`, `prompt-refiner`, `scope-guardian`, `scout-researcher`, `systems-architect`, `dev-builder`, `dev-ui`, `dev-ops`, `devil-advocate`, `qa-verifier`, `context-optimizer`, `memory-scribe`, `usage-auditor`, `model-router`) liés nativement dans `~/.gemini/config/agents/`.
-- **Diorama isométrique low-poly interactif** (fond d'écran Wayland via `GtkLayerShell`, rendu vectoriel Cairo par *dirty rects*, halos d'activité, paquets animés entre bureaux, clics directs sur les bureaux et consoles murales).
 - **Centre de contrôle GTK3 multi-onglets** :
   - **Chat multi-onglets** en parallèle : rendu Markdown Pango (liens cliquables, blocs de code), pièces jointes images/fichiers (sélecteur, glisser-déposer ou `Ctrl+V` presse-papiers Wayland), sélecteur d'effort de raisonnement (`--effort` : *Auto*, *Éco*, *Équil.*, *Haut*, *Max*) et relais de contexte (*handoff*).
-  - **Conversations**, **Bureaux**, **Contexte** et **Journal** en temps réel.
-- **Observatoire Usage & Tokens** : affichage des quotas officiels 5h / 7j (Gemini et modèles tiers via `agy usage`), taux de cache global et suivi multi-sessions.
-- **Auto-compact hybride (Iris Chen)** : compaction autonome ou manuelle des conversations inactives lourdes (`≥ 8 MB` ou `≥ 120k` tokens, inactives depuis `≥ 15 min`, avec sauvegardes conservées par `agy`).
+  - **Conversations**, **Bureaux**, **Contexte** et **Journal** en temps réel, avec mode confidentialité (`privacy_mode`) pour masquer les aperçus sensibles.
+- **Observatoire Usage & Tokens (`real` vs `inferred`)** : affichage des quotas officiels 5h / 7j (Gemini et modèles tiers via `agy usage`), calcul du rythme de consommation (*burn-rate pace* `5h`/`7j`), taux de cache global, suivi multi-sessions et distinction de provenance (`source: "real"` uniquement pour les appels explicites `invoke_subagent`, `source: "inferred"` pour les heuristiques d'outils et les hooks de cycle de vie).
+- **Auto-compact hybride (Iris Chen)** : mode **opt-in** (`agentic auto-compact on|off`) avec notification desktop (`notify-send`) des conversations inactives lourdes (`≥ 8 MB` ou `≥ 120k` tokens, inactives depuis `≥ 15 min`, avec sauvegardes conservées par `agy`).
 
 ## Architecture des 7 bureaux (14 agents)
 
@@ -47,7 +47,23 @@ Via HTTPS :
 git clone https://github.com/Ceil-Studio/agy-openspace-hq.git ~/.local/share/agy-openspace && ~/.local/share/agy-openspace/scripts/install.sh --install-deps
 ```
 
-> Le script vérifie les dépendances, crée les symlinks idempotents (`~/.gemini/config/agents/`, `~/.local/bin/agentic`, `~/.config/waybar/agentic_waybar.sh`), configure le hook `agy-openspace-telemetry` dans `~/.gemini/config/hooks.json` (avec sauvegarde `.bak` uniquement si le fichier change) et lance `agentic doctor`.
+> Le script vérifie les dépendances, crée les symlinks idempotents (`~/.gemini/config/agents/`, `~/.local/bin/agentic`, `~/.config/waybar/agentic_waybar.sh`), configure le hook `agy-openspace-telemetry` (`SessionStart`, `PreInvocation`, `PostInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) dans `~/.gemini/config/hooks.json` (avec sauvegarde `.bak` uniquement si le fichier change) et lance `agentic doctor`.
+
+Pour lier aussi le service utilisateur systemd (opt-in) :
+
+```bash
+~/.local/share/agy-openspace/scripts/install.sh --with-systemd
+systemctl --user daemon-reload
+systemctl --user enable --now agy-openspace-wallpaper.service
+```
+
+> Note Hyprland : pour que `systemd --user` hérite bien de votre session Wayland au démarrage, assurez-vous d'avoir `exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE` dans votre configuration Hyprland.
+
+Pour le désactiver et revenir à un démarrage manuel/Hyprland :
+
+```bash
+systemctl --user disable --now agy-openspace-wallpaper.service
+```
 
 ## Prérequis (Arch Linux)
 
@@ -62,7 +78,7 @@ Diagnostic seul sans rien modifier :
 ~/.local/share/agy-openspace/scripts/install.sh --check
 ```
 
-Options de `scripts/install.sh` : `--check`, `--install-deps`, `--skip-waybar`, `--print-snippets`, `--help`.
+Options de `scripts/install.sh` : `--check`, `--install-deps`, `--skip-waybar`, `--with-systemd`, `--print-snippets`, `--help`.
 
 ## Intégration Waybar & Hyprland
 
@@ -97,6 +113,7 @@ agentic ceo                    # Ouvrir Aria Vance (CEO) dans l'UI GTK (--tty po
 agentic agent devil-advocate   # Ouvrir un agent spécialisé dans l'UI GTK (--tty pour Kitty)
 agentic panel                  # Ouvrir / fermer le Centre de contrôle
 agentic wallpaper toggle       # Afficher / masquer le fond d'écran OpenSpace
+agentic wallpaper run          # Exécuter le fond d'écran au premier plan (utilisé par systemd)
 agentic demo toggle            # Activer / couper la simulation visuelle
 agentic list                   # Lister les conversations sauvegardées
 agentic resume <id>            # Reprendre dans l'UI GTK (--tty pour focaliser/reprendre Kitty)
@@ -105,8 +122,18 @@ agentic compact --dry-run      # Aperçu avant compaction des sessions inactives
 agentic auto-compact status    # État de l'auto-compaction hybride (on/off/now/status)
 agentic delete <id>            # Supprimer une conversation
 agentic status                 # Résumé de la télémétrie en direct (--json disponible)
-agentic doctor                 # Vérifier l'installation
+agentic doctor                 # Vérifier l'installation (agents, hooks.json + PostInvocation, PID)
 ```
+
+## Notes techniques, sécurité & limites connues
+
+- **Télémétrie `source: "real"` vs `"inferred"` & hooks (`PostInvocation`)** : seuls les appels explicites `invoke_subagent` marquent `source: "real"` ; les heuristiques de routage d'outils et les hooks de cycle de vie (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`) marquent `source: "inferred"`.
+- **Limites amont (`antigravity-cli#2464`)** : les hooks `PermissionRequest` et `Notification` ne sont pas encore exposés côté CLI amont `agy`, ce qui limite pour l'instant le suivi natif aux événements de cycle de vie et d'outils existants.
+- **Mode confidentialité (`privacy_mode`)** : permet de masquer les extraits de prompts et titres sensibles dans l'observatoire, les tooltips Waybar et le diorama.
+- **Avertissement `archive_conversation_api`** : `core/telemetry.py` expose `archive_conversation_api`, qui appelle l'endpoint interne `ConversationService/UpdateConversation` via `ANTIGRAVITY_LS_ADDRESS` et `ANTIGRAVITY_CSRF_TOKEN`. Il s'agit d'une **API interne non officielle** disponible uniquement dans une session `agy` exposant ces variables et susceptible d'évoluer sans préavis.
+- **Coût des custom agents (non confirmé)** : l'impact exact des fichiers d'agents personnalisés (`~/.gemini/config/agents/*.md`) et des appels `invoke_subagent` sur la consommation de quota `agy` reste **non confirmé** par la documentation amont.
+- **Seuil uniforme `8 MB`** : l'ensemble de la chaîne (`HEAVY_SIZE_MB = 8.0`, `agentic status`, `agentic list`, auto-compaction Iris) utilise le seuil de `8 MB`.
+- **Piste future (`agentplay`)** : intégration envisagée d'un lecteur/rejoueur de scénarios (`agentplay`) pour tester et rejouer de manière déterministe les orchestrations multi-agents.
 
 ## Mise à jour & désinstallation
 
@@ -123,8 +150,10 @@ Désinstaller proprement (supprime uniquement les symlinks pointant vers le dép
 ~/.local/share/agy-openspace/scripts/uninstall.sh
 ```
 
-## Tests
+## Tests & CI
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+Configuration `ruff` / `mypy` dans [`pyproject.toml`](pyproject.toml) et pipeline headless GitHub Actions (`bash -n`, `py_compile`, `unittest`) dans [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
