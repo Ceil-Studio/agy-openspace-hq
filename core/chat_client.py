@@ -15,7 +15,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from core.telemetry import BRAIN_DIR, PROJECT_ROOT, UUID_RE
+from core.telemetry import (
+    BRAIN_DIR,
+    MAX_TITLE_LEN,
+    PROJECT_ROOT,
+    UUID_RE,
+    suggest_conversation_title,
+)
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 
@@ -292,14 +298,86 @@ def parse_stream_event(line: str) -> dict[str, Any] | None:
 VALID_EFFORTS = ("low", "medium", "high", "xhigh")
 
 HANDOFF_PROMPT = (
-    "Produis une fiche de reprise ULTRA-COMPACTE (<= 22 lignes, zéro blabla, aucun appel d'outil) "
+    "Produis une fiche de reprise ULTRA-COMPACTE (<= 24 lignes, zéro blabla, aucun appel d'outil) "
     "pour continuer cette conversation dans une session neuve :\n"
+    "- **Titre court** : 3 à 6 mots descriptifs (sans markdown)\n"
     "- **Objectif** (1-2 lignes)\n"
     "- **Décisions validées**\n"
     "- **Fichiers modifiés / créés** (chemins exacts)\n"
     "- **État vérifié** (ce qui passe vs ouvert)\n"
     "- **Prochaine action immédiate**"
 )
+
+_SHORT_TITLE_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
+    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*([^\r\n]+)",
+    re.IGNORECASE,
+)
+_SHORT_TITLE_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
+    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*[^\r\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_SUITE_SUFFIX_RE = re.compile(r"(?:\s*\(suite(?:\s+\d+)?\))+\s*$", re.IGNORECASE)
+_MASKED_TITLE = "[masqué]"
+
+
+def _clamp_title(text: str, max_len: int = MAX_TITLE_LEN) -> str:
+    clean = " ".join(text.split()).strip()
+    if len(clean) <= max_len:
+        return clean
+    cut = clean[:max_len]
+    sp = cut.rfind(" ")
+    if sp >= max_len // 2:
+        cut = cut[:sp]
+    return cut.rstrip(" ,;:-–—…").strip()
+
+
+def _clean_title_piece(raw: str) -> str:
+    txt = _MD_LINK_RE.sub(r"\1", str(raw or ""))
+    txt = txt.replace("`", "").replace("**", "").replace("__", "")
+    txt = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", txt)
+    txt = " ".join(txt.split())
+    for _ in range(2):
+        txt = txt.strip(" \t\"'«»“”")
+        txt = re.sub(r"(?:…|\.{3,})\s*$", "", txt)
+    return txt.strip()
+
+
+def build_handoff_title(
+    handoff_text: str,
+    source_title: str = "",
+    source_is_custom: bool = False,
+) -> str:
+    """Derive a concise session title from a handoff sheet without extra LLM calls."""
+    text = str(handoff_text or "")
+    m = _SHORT_TITLE_RE.search(text)
+    if m:
+        extracted = _clamp_title(_clean_title_piece(m.group(1)), MAX_TITLE_LEN)
+        if len(extracted) >= 4 and extracted.lower() != _MASKED_TITLE:
+            return extracted
+
+    clean_src = _SUITE_SUFFIX_RE.sub("", _clean_title_piece(source_title)).strip()
+    if clean_src.lower() == _MASKED_TITLE:
+        clean_src = ""
+    suffix = " (suite)"
+    if source_is_custom and clean_src:
+        base = _clamp_title(clean_src, MAX_TITLE_LEN - len(suffix))
+        if base:
+            return f"{base}{suffix}"
+
+    filtered_text = _SHORT_TITLE_LINE_RE.sub("", text).strip()
+    if filtered_text:
+        suggested = suggest_conversation_title("", fallback_text=filtered_text)
+        clamped = _clamp_title(suggested, MAX_TITLE_LEN) if suggested else ""
+        if clamped and clamped.lower() != _MASKED_TITLE:
+            return clamped
+
+    if clean_src:
+        base = _clamp_title(clean_src, MAX_TITLE_LEN - len(suffix))
+        if base:
+            return f"{base}{suffix}"
+    return "Suite de session"
 
 
 def build_handoff_seed_prompt(handoff_text: str, prev_conv_id: str = "") -> str:

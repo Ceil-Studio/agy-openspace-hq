@@ -20,6 +20,7 @@ from core.chat_client import (  # noqa: E402
     HANDOFF_PROMPT,
     AgyChatSession,
     build_handoff_seed_prompt,
+    build_handoff_title,
     compose_prompt_with_attachments,
     format_file_size,
     is_image_path,
@@ -30,7 +31,14 @@ from core.chat_client import (  # noqa: E402
     parse_user_attachments_from_prompt,
     save_attachment_bytes,
 )
-from core.telemetry import PROJECT_ROOT, compact_conversations, format_tokens  # noqa: E402
+from core.telemetry import (  # noqa: E402
+    PROJECT_ROOT,
+    compact_conversations,
+    format_tokens,
+    load_state,
+    set_conversation_title,
+    suggest_conversation_title,
+)
 
 MAX_ATTACHMENTS = 8
 MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -179,7 +187,7 @@ class ChatView(Gtk.Box):
         hdr.pack_start(self.usage_lbl, False, False, 0)
 
         btn_compact = Gtk.Button(label="󰆦")
-        btn_compact.set_tooltip_text("Handoff /compact → résumer et continuer dans un onglet neuf léger")
+        btn_compact.set_tooltip_text("Handoff /compact → résume, ouvre et lance un onglet neuf auto-titré")
         btn_compact.get_style_context().add_class("pill-btn")
         btn_compact.connect("clicked", lambda *_: self.trigger_handoff_compact())
         hdr.pack_start(btn_compact, False, False, 0)
@@ -254,11 +262,24 @@ class ChatView(Gtk.Box):
         self.pack_start(hint, False, False, 0)
 
     # ─── Tab management ───────────────────────────────────────────────────
-    def _create_tab(self, agent_id: str = "ceo", conv_id: str | None = None, title: str = "", make_active: bool = True) -> ChatTabState:
+    def _create_tab(
+        self,
+        agent_id: str = "ceo",
+        conv_id: str | None = None,
+        title: str = "",
+        make_active: bool = True,
+        exclude_tab_id: str | None = None,
+    ) -> ChatTabState:
         if len(self._tabs) >= MAX_TABS:
             # Recycle oldest idle tab if limit reached
             recyclable = next(
-                (self._tabs[tid] for tid in self._tab_order if not self._tabs[tid].session.is_running and tid != self._active_tab_id),
+                (
+                    self._tabs[tid]
+                    for tid in self._tab_order
+                    if not self._tabs[tid].session.is_running
+                    and tid != self._active_tab_id
+                    and tid != exclude_tab_id
+                ),
                 None,
             )
             if recyclable is not None:
@@ -886,6 +907,7 @@ class ChatView(Gtk.Box):
         tab: ChatTabState | None = None,
         effort_override: str | None = None,
         on_handoff_source: str | None = None,
+        auto_title: str | None = None,
     ) -> None:
         target = tab or self.active_tab
         if target.session.is_running:
@@ -896,6 +918,9 @@ class ChatView(Gtk.Box):
         display_text = (prompt or "").strip() or "Analyse les pièces jointes ci-dessous."
         wire_prompt = compose_prompt_with_attachments(prompt, pending_atts)
         att_names = [a["name"] for a in pending_atts]
+        desired_title = (auto_title or "").strip()
+        title_applied = False
+        done_retry = False
 
         if target.is_empty and len(target.msg_box.get_children()) == 1:
             first = target.msg_box.get_children()[0]
@@ -910,7 +935,7 @@ class ChatView(Gtk.Box):
         target.last_tool_chip = None
         target.has_unread = False
         if not target.conv_id:
-            target.title = display_text[:28]
+            target.title = (desired_title or display_text)[:28]
 
         if target.tab_id == self._active_tab_id:
             self._set_busy(True)
@@ -918,10 +943,37 @@ class ChatView(Gtk.Box):
         n_run = self.running_count()
         self.on_status(f"{ag_name.split()[0]} réfléchit…" + (f" ({n_run + 1} en parallèle)" if n_run > 0 else ""))
 
+        def _apply_auto_title(cid: str, from_done: bool = False) -> None:
+            nonlocal title_applied, done_retry
+            if not desired_title or title_applied or not cid:
+                return
+            title_applied = True
+            if from_done:
+                done_retry = True
+            target.title = desired_title[:28]
+
+            def _bg_title(target_cid: str = cid, label: str = desired_title, is_done: bool = from_done) -> None:
+                ok, _msg = set_conversation_title(target_cid, label)
+                if ok:
+                    def _refresh_conv(c: str = target_cid) -> bool:
+                        self.on_conversation_changed(c)
+                        return False
+                    GLib.idle_add(_refresh_conv)
+                elif not is_done:
+                    def _reset_title_flag() -> bool:
+                        nonlocal title_applied
+                        if not done_retry:
+                            title_applied = False
+                        return False
+                    GLib.idle_add(_reset_title_flag)
+
+            threading.Thread(target=_bg_title, daemon=True).start()
+
         def on_init(cid: str, ag: str) -> None:
             def _ui() -> bool:
                 if cid:
                     target.conv_id = cid
+                    _apply_auto_title(cid)
                     self.on_conversation_changed(cid)
                 if ag in self.agents_by_id:
                     target.agent_id = ag
@@ -971,8 +1023,11 @@ class ChatView(Gtk.Box):
 
         def on_done(status: str, err: str, cid: str) -> None:
             def _ui() -> bool:
+                nonlocal done_retry
                 if cid:
                     target.conv_id = cid
+                    _apply_auto_title(cid, from_done=True)
+                    done_retry = True
                     self.on_conversation_changed(cid)
                 if target.streaming_outer is not None:
                     target.msg_box.reorder_child(target.streaming_outer, -1)
@@ -988,15 +1043,109 @@ class ChatView(Gtk.Box):
                     else:
                         self.on_status("Réponse terminée.")
                     if on_handoff_source and target.streaming_buffer.strip():
-                        fresh = self._create_tab(agent_id=target.agent_id, make_active=True)
-                        fresh.title = f"Suite • {target.title[:10]}"
+                        try:
+                            state = load_state()
+                            if not isinstance(state, dict):
+                                state = {}
+                        except Exception:
+                            state = {}
+                        privacy_mode = bool(state.get("privacy_mode", False))
+                        raw_titles = state.get("custom_titles", {})
+                        custom_titles = raw_titles if isinstance(raw_titles, dict) else {}
+                        src_cid = on_handoff_source.strip().lower()
+                        existing_src_title = str(custom_titles.get(src_cid) or "").strip()
+                        src_is_custom = bool(existing_src_title)
+                        raw_src_title = existing_src_title or target.title
+                        src_title = "" if raw_src_title.strip().lower() == "[masqué]" else raw_src_title
+                        handoff_text = target.streaming_buffer
+                        if privacy_mode:
+                            new_title = "Session reprise"
+                            auto_title_arg: str | None = None
+                            should_title_src = False
+                        else:
+                            new_title = build_handoff_title(
+                                handoff_text,
+                                source_title=src_title,
+                                source_is_custom=src_is_custom and bool(src_title),
+                            )
+                            auto_title_arg = new_title
+                            should_title_src = not src_is_custom
+                        src_tab_title = target.title.strip()
+                        seed_prompt = build_handoff_seed_prompt(handoff_text, on_handoff_source)
+                        fresh = self._create_tab(
+                            agent_id=target.agent_id,
+                            make_active=True,
+                            exclude_tab_id=target.tab_id,
+                        )
                         fresh.effort = target.effort
-                        self._set_input_text(build_handoff_seed_prompt(target.streaming_buffer, on_handoff_source))
-                        self._render_tab_strip()
-                        self.on_status("Fiche prête dans un onglet neuf (Entrée pour repartir léger) • compaction en fond…")
-                        def _bg_compact(src_id: str = on_handoff_source) -> None:
+                        self._effort_combo_locked = True
+                        self.effort_combo.set_active_id(fresh.effort)
+                        self._effort_combo_locked = False
+                        fresh.title = new_title[:28]
+                        if fresh.session.is_running or fresh.tab_id == target.tab_id:
+                            self._set_input_text(seed_prompt)
+                            self._render_tab_strip()
+                            self.on_status(f"Fiche prête : « {new_title} » (Entrée pour repartir) • compaction en fond…")
+                        else:
+                            self.send_prompt(
+                                seed_prompt,
+                                tab=fresh,
+                                effort_override="low",
+                                auto_title=auto_title_arg,
+                            )
+                            if privacy_mode:
+                                fresh.title = "Session reprise"
+                                self._render_tab_strip()
+                            self.on_status(
+                                f"Reprise auto lancée : « {new_title} » • compaction de l'ancienne session…"
+                            )
+
+                        def _bg_compact(
+                            src_id: str = on_handoff_source,
+                            src_norm: str = src_cid,
+                            allow_title_src: bool = should_title_src,
+                            derived_title: str = new_title,
+                            orig_tab_title: str = src_tab_title,
+                            sheet_text: str = handoff_text,
+                        ) -> None:
+                            if allow_title_src:
+                                candidate = derived_title.removesuffix(" (suite)").strip()
+                                if (
+                                    not candidate
+                                    or candidate == "Suite de session"
+                                    or candidate.lower() == "[masqué]"
+                                    or candidate == orig_tab_title
+                                ):
+                                    suggested = suggest_conversation_title(src_norm, fallback_text=sheet_text)
+                                    if suggested and suggested.strip().lower() != "[masqué]":
+                                        candidate = suggested
+                                    elif candidate == "Suite de session" or candidate.lower() == "[masqué]":
+                                        candidate = ""
+                                if candidate:
+                                    try:
+                                        cur_state = load_state()
+                                        if not isinstance(cur_state, dict):
+                                            cur_state = {}
+                                    except Exception:
+                                        cur_state = {}
+                                    cur_titles = cur_state.get("custom_titles", {})
+                                    already_custom = (
+                                        isinstance(cur_titles, dict)
+                                        and bool(str(cur_titles.get(src_norm) or "").strip())
+                                    )
+                                    if not cur_state.get("privacy_mode", False) and not already_custom:
+                                        ok_t, _msg_t = set_conversation_title(src_id, candidate)
+                                        if ok_t:
+                                            def _refresh_src(c: str = src_id) -> bool:
+                                                self.on_conversation_changed(c)
+                                                return False
+                                            GLib.idle_add(_refresh_src)
                             ok, msg = compact_conversations(src_id, dry_run=False)
-                            GLib.idle_add(lambda: (self.on_status(f"Compaction : {msg}" if ok else msg) or False))
+                            def _notify_compact() -> bool:
+                                self.on_status(f"Compaction : {msg}" if ok else msg)
+                                return False
+                            GLib.idle_add(_notify_compact)
+
                         threading.Thread(target=_bg_compact, daemon=True).start()
                 elif status == "CANCELLED":
                     if target.streaming_label is not None:

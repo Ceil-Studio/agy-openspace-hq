@@ -255,6 +255,53 @@ class TestChatClient(unittest.TestCase):
         self.assertIn(cid[:8], seed)
         self.assertIn("- Objectif: test", seed)
 
+    def test_handoff_prompt_and_build_handoff_title(self) -> None:
+        self.assertIn("Titre court", chat_client.HANDOFF_PROMPT)
+        sheet = "- **Titre court** : OpenSpace HQ — Auto handoff\n- **Objectif** : Ignoré ici"
+        self.assertEqual(chat_client.build_handoff_title(sheet), "OpenSpace HQ — Auto handoff")
+        noisy = '- Titre court : `"OpenSpace HQ — Titres & /compact"`…\n- **Objectif** : autre'
+        self.assertEqual(chat_client.build_handoff_title(noisy), "OpenSpace HQ — Titres & /compact")
+
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Objectif** : Refaire le chat",
+                source_title="Mon Projet (suite 2)",
+                source_is_custom=True,
+            ),
+            "Mon Projet (suite)",
+        )
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Objectif** : Corriger les titres auto\n- **Décisions** : garder minimal",
+                source_title="Session brute",
+                source_is_custom=False,
+            ),
+            "Corriger les titres auto",
+        )
+        long_title = "- **Titre court** : " + ("Mot " * 30)
+        clamped = chat_client.build_handoff_title(long_title)
+        self.assertLessEqual(len(clamped), telemetry.MAX_TITLE_LEN)
+        self.assertGreaterEqual(len(clamped), 4)
+
+        long_custom = chat_client.build_handoff_title("", source_title="A" * 100, source_is_custom=True)
+        self.assertLessEqual(len(long_custom), telemetry.MAX_TITLE_LEN)
+        self.assertTrue(long_custom.endswith(" (suite)"))
+
+        self.assertEqual(chat_client.build_handoff_title("", source_title="Ancien onglet"), "Ancien onglet (suite)")
+        self.assertEqual(chat_client.build_handoff_title(""), "Suite de session")
+        self.assertEqual(
+            chat_client.build_handoff_title("", source_title="[masqué]", source_is_custom=True),
+            "Suite de session",
+        )
+        self.assertNotIn(
+            "titre court",
+            chat_client.build_handoff_title("- **Titre court** :\n", source_title="").lower(),
+        )
+        self.assertEqual(
+            chat_client.build_handoff_title("- **Titre court** :\n", source_title=""),
+            "Suite de session",
+        )
+
     def test_parse_stream_event(self) -> None:
         ev = chat_client.parse_stream_event('{"event":"init","conversation_id":"abc"}')
         self.assertIsNotNone(ev)
