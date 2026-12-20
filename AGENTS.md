@@ -43,6 +43,7 @@ Chaque bureau traite de façon **autonome** toute demande confiée par son supé
 - `agentic demo toggle` : active / coupe la simulation visuelle de l'openspace
 - `agentic list` : liste les conversations sauvegardées (alerte `≥ 8 MB`)
 - `agentic resume <id>` : reprend une conversation dans l'interface GTK intégrée (`--tty` pour Kitty)
+- `agentic rename <id> "<titre>"` : renomme une conversation (`--auto` pour suggérer, `--reset` pour réinitialiser)
 - `agentic compact` : compacte les conversations inactives (avec sauvegarde)
 - `agentic status --json` : résumé JSON de l'état live
 - `agentic doctor` : vérifie agents, `hooks.json` (avec `PostInvocation`) et PID wallpaper

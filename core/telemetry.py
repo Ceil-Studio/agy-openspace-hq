@@ -57,10 +57,46 @@ CONTEXT_REF_WINDOW = 250_000
 HEAVY_SIZE_MB = 8.0
 HEAVY_TOKENS = 120_000
 AUTO_COMPACT_MIN_IDLE_SEC = 900.0
+MAX_TITLE_LEN = 80
+_SUGGEST_MAX_LEN = 56
+_SUGGEST_MAX_READ_BYTES = 16_384
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 HYPR_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 _RESET_IN_RE = re.compile(r"^(?:(\d+)j)?(?:(\d+)h)?(?:(\d+)m|(?<=h)(\d+))?(?:(\d+)s)?$", re.I)
+_USER_REQUEST_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]{1,80}>")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", re.IGNORECASE)
+_URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_OBJECTIF_RE = re.compile(
+    r"(?<![\w-])objectif\s*\*{0,2}\s*:\s*\*{0,2}[ \t]*(?:[\r\n]+[ \t]*)?([^\r\n]+)",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-ÖØ-Þ])")
+_POLITE_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:salut|bonjour|bonsoir|hello|hey|coucou|yo|tiens|"
+    r"s'il\s+te\s+pla[îi]t|stp|merci(?:\s+d'avance)?(?:\s+(?:de|pour))?|"
+    r"j'aimerais(?:\s+bien)?(?:\s+que\s+tu(?:\s+puisses)?|\s+qu'on(?:\s+puisse)?)?|"
+    r"je\s+(?:voudrais|veux|souhaite)(?:\s+bien)?(?:\s+que\s+tu(?:\s+puisses)?)?|"
+    r"est[- ]ce\s+que\s+tu\s+(?:peux|pourrais)|"
+    r"est[- ]ce\s+qu'on\s+(?:peut|pourrait)|"
+    r"(?:peux|pourrais)[- ]tu)(?:[\s,:;.!?]+|$)|"
+    r"j'ai\s+un(?:\s+petit)?\s+(?:soucis?|probl[èe]me)"
+    r"(?:\s+d'\s*|\s+(?:avec|sur|pour|de)(?:[\s,:;.!?]+|$)|(?:[\s,:;.!?]+|$))"
+    r")[\s,:;.!?\-–—]*",
+    re.IGNORECASE,
+)
+_POLITE_SUFFIX_RE = re.compile(
+    r"[\s,;:.!?]*(?:s'il\s+te\s+pla[îi]t|stp|merci(?:\s+d'avance)?)[.!?\s]*$",
+    re.IGNORECASE,
+)
+_TRAILING_STOPWORDS = frozenset({
+    "à", "au", "aux", "avec", "ce", "ces", "cet", "cette", "d", "dans", "de",
+    "des", "du", "en", "et", "l", "la", "le", "les", "ma", "mes", "mon", "ni",
+    "ou", "par", "pour", "que", "qui", "sa", "sans", "se", "ses", "son", "sur",
+    "ta", "tes", "ton", "un", "une", "vers",
+})
 
 _ROSTER_CACHE: tuple[tuple[Path, int, int], dict[str, Any]] | None = None
 _TRANSCRIPT_METRICS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -393,6 +429,175 @@ def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
     """Fast read-only conversation list enriched with sizes, run state, and metrics."""
     rows, _flags = _list_conversations_raw(limit=limit)
     return rows
+
+
+def set_conversation_title(conv_id: str, title: str) -> tuple[bool, str]:
+    """Persist or reset a custom conversation title in state.json (never touches SQLite)."""
+    raw_id = str(conv_id or "").strip()
+    if not UUID_RE.fullmatch(raw_id):
+        return False, "Identifiant de conversation invalide."
+    cid = raw_id.lower()
+    clean = " ".join(str(title or "").split())[:MAX_TITLE_LEN].strip()
+
+    def _mut(st: dict[str, Any]) -> None:
+        titles = st.get("custom_titles")
+        if not isinstance(titles, dict):
+            titles = {}
+            st["custom_titles"] = titles
+        if clean:
+            titles[cid] = clean
+        else:
+            titles.pop(cid, None)
+
+    try:
+        update_state(_mut, strict=True)
+    except TimeoutError:
+        return False, "Verrou state.json occupé."
+    if not clean:
+        return True, "Titre réinitialisé."
+    return True, f"Titre mis à jour : {clean}"
+
+
+def _unescape_json_fragment(frag: str) -> str:
+    safe = re.sub(r"\\u[0-9a-fA-F]{0,3}$", "", frag)
+    if (len(safe) - len(safe.rstrip("\\"))) % 2 == 1:
+        safe = safe[:-1]
+    try:
+        return str(json.loads(f'"{safe}"'))
+    except json.JSONDecodeError:
+        return (
+            safe.replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+            .replace('\\"', '"')
+            .replace("\\\\", "\\")
+        )
+
+
+def _extract_first_user_text(conv_id: str) -> str:
+    """Read up to 16 KiB of transcript.jsonl to extract the first USER_INPUT content."""
+    path = BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(_SUGGEST_MAX_READ_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            if re.search(r'"type"\s*:\s*"USER_INPUT"', line[:300]):
+                cm = re.search(r'"content"\s*:\s*"((?:\\.|[^"\\])*)', line)
+                if cm:
+                    return _unescape_json_fragment(cm.group(1))
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "USER_INPUT":
+            content = obj.get("content")
+            if isinstance(content, str) and content.strip():
+                return content
+    return ""
+
+
+def _read_sqlite_original_title(conv_id: str) -> str:
+    """Read-only lookup of a conversation's SQLite title/preview (never writes)."""
+    if not SUMMARIES_DB.is_file():
+        return ""
+    try:
+        conn = sqlite3.connect(f"file:{SUMMARIES_DB}?mode=ro", uri=True, timeout=0.6)
+        try:
+            row = conn.execute(
+                "SELECT title, preview FROM conversation_summaries WHERE lower(conversation_id) = ? LIMIT 1",
+                (conv_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row:
+            return str(row[0] or row[1] or "").strip()
+    except sqlite3.Error:
+        pass
+    return ""
+
+
+def _truncate_title_words(text: str, max_len: int = _SUGGEST_MAX_LEN) -> str:
+    clean = " ".join(text.split()).strip(" ,;:.!?-–—/")
+    if not clean:
+        return ""
+    if len(clean) > max_len:
+        cut = clean[:max_len]
+        if clean[max_len] != " ":
+            sp = cut.rfind(" ")
+            if sp > 0:
+                cut = cut[:sp]
+        clean = cut.rstrip(" ,;:.!?-–—/")
+    words = clean.split()
+    while len(words) > 1 and words[-1].lower().strip("'") in _TRAILING_STOPWORDS:
+        words.pop()
+    clean = " ".join(words).rstrip(" ,;:.!?-–—/")
+    if not clean:
+        return ""
+    return clean[0].upper() + clean[1:]
+
+
+def _sanitize_title_text(raw: str) -> str:
+    txt = str(raw or "").replace("’", "'")
+    txt = _USER_REQUEST_TAG_RE.sub(" ", txt)
+    txt = _MD_LINK_RE.sub(r"\1", txt)
+    txt = _URL_RE.sub(" ", txt)
+    txt = _HTML_TAG_RE.sub(" ", txt)
+    txt = txt.replace("`", "").replace("**", "").replace("__", "")
+    txt = re.sub(r"^\s*(?:#{1,6}\s+|>\s*|[-*•]+\s+|\d+[.)]\s+)+", "", txt)
+    txt = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", txt)
+    txt = " ".join(txt.split())
+    for _ in range(6):
+        nxt = _POLITE_PREFIX_RE.sub("", txt, count=1).strip()
+        if nxt == txt:
+            break
+        txt = nxt
+    txt = _POLITE_SUFFIX_RE.sub("", txt).strip()
+    return _truncate_title_words(txt, _SUGGEST_MAX_LEN)
+
+
+def _clean_title_candidate(raw: str) -> str:
+    text = str(raw or "").replace("’", "'")
+    text = _USER_REQUEST_TAG_RE.sub("\n", text)
+    m = _OBJECTIF_RE.search(text)
+    if m:
+        first_sentence = _SENTENCE_SPLIT_RE.split(m.group(1).strip(), maxsplit=1)[0]
+        cleaned = _sanitize_title_text(first_sentence)
+        if cleaned:
+            return cleaned
+    for line in text.splitlines():
+        cleaned = _sanitize_title_text(line)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def suggest_conversation_title(conv_id: str, fallback_text: str = "") -> str:
+    """Suggest a concise title locally (0 LLM / 0 quota) from transcript, fallback, or SQLite."""
+    raw_id = str(conv_id or "").strip().lower()
+    is_uuid = bool(UUID_RE.fullmatch(raw_id))
+    if is_uuid:
+        transcript_text = _extract_first_user_text(raw_id)
+        if transcript_text:
+            suggested = _clean_title_candidate(transcript_text)
+            if suggested:
+                return suggested
+    if fallback_text:
+        suggested = _clean_title_candidate(str(fallback_text))
+        if suggested:
+            return suggested
+    if is_uuid:
+        orig = _read_sqlite_original_title(raw_id)
+        if orig:
+            suggested = _clean_title_candidate(orig)
+            if suggested:
+                return suggested
+    return ""
 
 
 def format_countdown(iso_value: str | None, now: float | None = None) -> str:
@@ -1013,6 +1218,12 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
         usage = usage_fresh
 
     state_sessions = state.get("sessions", {}) if isinstance(state.get("sessions"), dict) else {}
+    raw_custom_titles = state.get("custom_titles", {}) if isinstance(state.get("custom_titles"), dict) else {}
+    custom_titles = {
+        str(k).strip().lower(): " ".join(str(v).split())[:MAX_TITLE_LEN].strip()
+        for k, v in raw_custom_titles.items()
+        if str(v or "").strip()
+    }
     conversations: list[dict[str, Any]] = []
     for raw_c in raw_convs:
         c = dict(raw_c)
@@ -1023,8 +1234,18 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
         is_running_hook = bool(sess.get("active")) and sess_recent
         c["is_active"] = bool(is_running_db or is_running_hook or not_fully_idle or c.get("has_process"))
         c["modified_rel"] = format_relative_time(float(c.get("modified_ts", 0.0) or 0.0))
+        orig_title = str(c.get("title") or "")
+        custom_title = custom_titles.get(cid.lower(), "")
+        c["original_title"] = orig_title
+        if custom_title:
+            c["title"] = custom_title
+            c["is_custom_title"] = True
+        else:
+            c["title"] = orig_title
+            c["is_custom_title"] = False
         if privacy_mode:
             c["title"] = redact_for_privacy(str(c.get("title") or ""), True)
+            c["original_title"] = redact_for_privacy(str(c.get("original_title") or ""), True)
         conversations.append(c)
 
     active_convs = [c for c in conversations if c["is_active"]]
@@ -1506,6 +1727,14 @@ def delete_conversation(conv_id: str) -> tuple[bool, str]:
             pid_txt = ", ".join(str(p) for p in cont_pids)
             return False, f"Ouverte dans un autre processus (ex. terminal agy -c, PID {pid_txt}). Fermez-le puis réessayez."
         return False, "Impossible de supprimer : conversation encore ouverte dans un autre processus."
+    cid_low = cid.lower()
+
+    def _clear_title(st: dict[str, Any]) -> None:
+        titles = st.get("custom_titles")
+        if isinstance(titles, dict):
+            titles.pop(cid_low, None)
+
+    update_state(_clear_title)
     append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {cid[:8]}", "source": "inferred"})
     return True, output[-300:] if output else "Conversation supprimée."
 

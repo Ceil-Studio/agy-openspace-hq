@@ -35,6 +35,15 @@ from core.telemetry import (  # noqa: E402
 )
 
 try:
+    from core.telemetry import (  # type: ignore[attr-defined]
+        set_conversation_title,
+        suggest_conversation_title,
+    )
+except ImportError:
+    set_conversation_title = None  # type: ignore[assignment]
+    suggest_conversation_title = None  # type: ignore[assignment]
+
+try:
     from core.telemetry import is_expected_pid  # type: ignore[attr-defined]
 except ImportError:
     def is_expected_pid(pid: int, expected_substr: str) -> bool:
@@ -294,8 +303,77 @@ def cmd_list() -> int:
     snap = collect_snapshot()
     for c in snap["conversations"][:30]:
         flag = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= HEAVY_SIZE_MB else "○")
-        print(f"{flag} {c['id'][:8]}  {c['size_mb']:>5.1f} MB  {c['modified_rel']:<14}  {c['title']}")
+        is_custom = bool(c.get("custom_title") or c.get("has_custom_title") or c.get("is_custom_title"))
+        mark = "★ " if is_custom else ""
+        print(f"{flag} {c['id'][:8]}  {c['size_mb']:>5.1f} MB  {c['modified_rel']:<14}  {mark}{c['title']}")
     return 0
+
+
+def _resolve_conversation(conv_id: str) -> tuple[dict | None, str | None]:
+    needle = conv_id.strip()
+    if not needle:
+        return None, "Erreur : identifiant de conversation vide."
+    snap = collect_snapshot(force_refresh=True)
+    convs = snap.get("conversations") or []
+    needle_low = needle.lower()
+    exact = [c for c in convs if str(c.get("id") or "").lower() == needle_low]
+    if len(exact) == 1:
+        return exact[0], None
+    matches = [c for c in convs if str(c.get("id") or "").lower().startswith(needle_low)]
+    if not matches:
+        return None, f"Erreur : conversation introuvable pour '{needle}'."
+    if len(matches) > 1:
+        preview = ", ".join(str(m.get("id") or "")[:12] for m in matches[:5])
+        suffix = "…" if len(matches) > 5 else ""
+        return None, f"Erreur : préfixe ambigu '{needle}' ({len(matches)} correspondances : {preview}{suffix})."
+    return matches[0], None
+
+
+def cmd_rename(
+    conv_id: str,
+    title: str | None = None,
+    auto: bool = False,
+    reset: bool = False,
+) -> int:
+    if (auto or reset) and title is not None:
+        print("Erreur : ne pas combiner un titre avec --auto ou --reset.", file=sys.stderr)
+        return 1
+    if not auto and not reset and title is None:
+        print("Erreur : précisez un nouveau titre, --auto ou --reset.", file=sys.stderr)
+        return 1
+
+    set_fn = set_conversation_title
+    suggest_fn = suggest_conversation_title
+    if set_fn is None or (auto and suggest_fn is None):
+        import core.telemetry as _telemetry
+
+        set_fn = set_fn or getattr(_telemetry, "set_conversation_title", None)
+        suggest_fn = suggest_fn or getattr(_telemetry, "suggest_conversation_title", None)
+    if set_fn is None or (auto and suggest_fn is None):
+        print("Erreur : fonctions de renommage indisponibles dans core.telemetry.", file=sys.stderr)
+        return 1
+
+    conv, err = _resolve_conversation(conv_id)
+    if conv is None:
+        print(err or "Erreur : conversation introuvable.", file=sys.stderr)
+        return 1
+
+    cid = str(conv.get("id") or "")
+    orig = str(conv.get("title") or "")
+    if reset:
+        new_title = ""
+    elif auto:
+        assert suggest_fn is not None
+        new_title = str(suggest_fn(cid, fallback_text=orig) or "").strip()
+        if not new_title:
+            print(f"Erreur : impossible de suggérer un titre pour {cid[:8]}.", file=sys.stderr)
+            return 1
+    else:
+        new_title = (title or "").strip()
+
+    ok, msg = set_fn(cid, new_title)
+    print(msg)
+    return 0 if ok else 1
 
 
 def _inspect_hooks_file(hooks_path: Path) -> str:
@@ -387,6 +465,13 @@ def main() -> int:
     p_res.add_argument("conv_id")
     p_res.add_argument("--tty", action="store_true", help="Reprendre dans Kitty au lieu de l'interface")
 
+    p_ren = sub.add_parser("rename", help="Renommer une conversation (--auto / --reset)")
+    p_ren.add_argument("conv_id", help="Identifiant ou préfixe unique de conversation")
+    p_ren.add_argument("title", nargs="?", default=None, help="Nouveau titre personnalisé")
+    ren_mode = p_ren.add_mutually_exclusive_group()
+    ren_mode.add_argument("--auto", action="store_true", help="Suggérer automatiquement un titre")
+    ren_mode.add_argument("--reset", action="store_true", help="Réinitialiser le titre d'origine")
+
     p_cls = sub.add_parser("close", help="Fermer proprement le terminal d'une conversation")
     p_cls.add_argument("conv_id")
 
@@ -435,6 +520,8 @@ def main() -> int:
             print(msg)
             return 0 if ok else 1
         return cmd_panel(tab="chat", conv_id=args.conv_id, toggle=False)
+    if cmd == "rename":
+        return cmd_rename(args.conv_id, title=args.title, auto=args.auto, reset=args.reset)
     if cmd == "close":
         ok, msg = close_conversation_process(args.conv_id)
         print(msg)

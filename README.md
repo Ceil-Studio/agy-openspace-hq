@@ -117,6 +117,7 @@ agentic wallpaper run          # Exécuter le fond d'écran au premier plan (uti
 agentic demo toggle            # Activer / couper la simulation visuelle
 agentic list                   # Lister les conversations sauvegardées
 agentic resume <id>            # Reprendre dans l'UI GTK (--tty pour focaliser/reprendre Kitty)
+agentic rename <id> "<titre>"  # Renommer une conversation (--auto ou --reset)
 agentic close <id>             # Fermer proprement le terminal actif d'une conv.
 agentic compact --dry-run      # Aperçu avant compaction des sessions inactives
 agentic auto-compact status    # État de l'auto-compaction hybride (on/off/now/status)

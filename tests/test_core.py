@@ -1024,5 +1024,196 @@ class TestIssue1Fixes(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("introuvable", msg)
 
+
+
+class TestCustomConversationTitles(unittest.TestCase):
+    @staticmethod
+    def _patch_env(tpath: Path, db_path: Path | None = None):
+        from contextlib import ExitStack
+        from unittest.mock import patch
+        from core import hook_fast
+
+        rdir = tpath / "agentic"
+        stack = ExitStack()
+        stack.enter_context(
+            patch.multiple(
+                hook_fast,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+            )
+        )
+        stack.enter_context(
+            patch.multiple(
+                telemetry,
+                RUNTIME_DIR=rdir,
+                STATE_PATH=rdir / "state.json",
+                EVENTS_PATH=rdir / "events.jsonl",
+                LOCK_PATH=rdir / "state.lock",
+                SUMMARIES_DB=db_path or (tpath / "conversation_summaries.db"),
+                CONVERSATIONS_DIR=tpath / "convs",
+                BRAIN_DIR=tpath / "brain",
+                USAGE_CACHE_PATH=rdir / "usage_cache.json",
+                USAGE_INCR_PATH=rdir / "usage_incr.json",
+                QUOTA_CACHE_PATH=rdir / "quota_cache.json",
+                _SNAPSHOT_SLOW_CACHE=None,
+            )
+        )
+        return stack
+
+    def test_set_conversation_title_validation_clamp_reset_and_lock_error(self) -> None:
+        from unittest.mock import patch
+        from core import hook_fast
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with self._patch_env(tpath):
+                for bad in ("", "not-a-uuid", "11111111-2222-3333-4444-55555555555"):
+                    ok, msg = telemetry.set_conversation_title(bad, "Titre")
+                    self.assertFalse(ok)
+                    self.assertIn("invalide", msg)
+
+                raw_cid = "  AABBCCDD-1111-2222-3333-444455556666  "
+                norm_cid = "aabbccdd-1111-2222-3333-444455556666"
+                long_title = "  Mon   titre   " + ("x" * 100)
+                ok, msg = telemetry.set_conversation_title(raw_cid, long_title)
+                self.assertTrue(ok)
+                self.assertIn("Titre mis à jour", msg)
+
+                saved = hook_fast.load_state()["custom_titles"][norm_cid]
+                self.assertEqual(len(saved), telemetry.MAX_TITLE_LEN)
+                self.assertTrue(saved.startswith("Mon titre "))
+
+                ok_rst, msg_rst = telemetry.set_conversation_title(raw_cid, "   ")
+                self.assertTrue(ok_rst)
+                self.assertIn("réinitialisé", msg_rst)
+                self.assertNotIn(norm_cid, hook_fast.load_state().get("custom_titles", {}))
+
+                with patch("core.telemetry.update_state", side_effect=TimeoutError("busy")) as m_upd:
+                    ok_err, msg_err = telemetry.set_conversation_title(norm_cid, "Nouveau titre")
+                self.assertFalse(ok_err)
+                self.assertIn("Verrou", msg_err)
+                m_upd.assert_called_once()
+                self.assertIs(m_upd.call_args.kwargs.get("strict"), True)
+
+    def test_suggest_conversation_title_compact_polite_and_word_boundary(self) -> None:
+        cid = "22222222-3333-4444-5555-666666666666"
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            tdir = tpath / "brain" / cid / ".system_generated" / "logs"
+            tdir.mkdir(parents=True)
+            tfile = tdir / "transcript.jsonl"
+            tfile.write_text(
+                json.dumps({
+                    "type": "USER_INPUT",
+                    "content": (
+                        "Fiche de reprise\n"
+                        "**Objectif** : Finaliser les titres personnalisés sans casser SQLite. "
+                        "Le reste du contexte suit ici."
+                    ),
+                }) + "\n",
+                encoding="utf-8",
+            )
+            with self._patch_env(tpath):
+                self.assertEqual(
+                    telemetry.suggest_conversation_title(cid),
+                    "Finaliser les titres personnalisés sans casser SQLite",
+                )
+
+                tfile.unlink()
+                polite = telemetry.suggest_conversation_title(
+                    cid,
+                    fallback_text="Bonjour, est-ce que tu peux corriger le panneau GTK s'il te plaît ?",
+                )
+                self.assertEqual(polite, "Corriger le panneau GTK")
+
+                long_prompt = "Analyser la latence des requêtes SQLite et nettoyer l'affichage complet"
+                cut = telemetry.suggest_conversation_title(cid, fallback_text=long_prompt)
+                self.assertLessEqual(len(cut), 56)
+                self.assertEqual(cut, "Analyser la latence des requêtes SQLite et nettoyer")
+
+    def test_collect_snapshot_custom_titles_priority_focus_and_privacy(self) -> None:
+        import sqlite3
+        from unittest.mock import patch
+        from core import hook_fast
+
+        cid1 = "11111111-2222-3333-4444-555555555555"
+        cid2 = "22222222-3333-4444-5555-666666666666"
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            db_path = tpath / "conversation_summaries.db"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER, "
+                "last_modified_time TEXT, status TEXT, agent_name TEXT, "
+                "parent_conversation_id TEXT, not_fully_idle INTEGER, killed INTEGER)"
+            )
+            conn.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (cid1, "Titre SQLite Original", "Prev 1", 4, "2026-12-20T12:00:00Z", "IDLE", "ceo", "", 0, 0),
+                    (cid2, "Titre Standard", "Prev 2", 2, "2026-12-20T11:00:00Z", "IDLE", "ceo", "", 0, 0),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            with self._patch_env(tpath, db_path=db_path), patch(
+                "core.telemetry.collect_usage_summary", return_value={"quota": {"ok": False}}
+            ):
+                telemetry.set_conversation_title(cid1, "Titre Custom Prioritaire")
+                snap = telemetry.collect_snapshot(force_refresh=True)
+                by_id = {c["id"]: c for c in snap["conversations"]}
+
+                self.assertEqual(by_id[cid1]["title"], "Titre Custom Prioritaire")
+                self.assertEqual(by_id[cid1]["original_title"], "Titre SQLite Original")
+                self.assertIs(by_id[cid1]["is_custom_title"], True)
+                self.assertEqual(snap["context"]["focus_id"], cid1)
+                self.assertEqual(snap["context"]["focus_title"], "Titre Custom Prioritaire")
+
+                self.assertEqual(by_id[cid2]["title"], "Titre Standard")
+                self.assertEqual(by_id[cid2]["original_title"], "Titre Standard")
+                self.assertIs(by_id[cid2]["is_custom_title"], False)
+
+                hook_fast.update_state(lambda st: st.update({"privacy_mode": True}))
+                priv_snap = telemetry.collect_snapshot(force_refresh=True)
+                priv_c1 = {c["id"]: c for c in priv_snap["conversations"]}[cid1]
+                self.assertEqual(priv_c1["title"], "[masqué]")
+                self.assertEqual(priv_c1["original_title"], "[masqué]")
+                self.assertEqual(priv_snap["context"]["focus_title"], "[masqué]")
+
+    def test_delete_conversation_clears_custom_title_only_on_success(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from core import hook_fast
+
+        cid = "33333333-4444-5555-6666-777777777777"
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with self._patch_env(tpath):
+                ok_set, _ = telemetry.set_conversation_title(cid, "Titre à préserver puis supprimer")
+                self.assertTrue(ok_set)
+
+                skipped_proc = MagicMock(
+                    returncode=0,
+                    stdout="No conversations matched.\nSkipped 1 active conversation(s).\n",
+                    stderr="",
+                )
+                with patch("core.telemetry.subprocess.run", return_value=skipped_proc):
+                    ok_skip, _ = telemetry.delete_conversation(cid)
+                self.assertFalse(ok_skip)
+                self.assertEqual(
+                    hook_fast.load_state()["custom_titles"].get(cid),
+                    "Titre à préserver puis supprimer",
+                )
+
+                ok_proc = MagicMock(returncode=0, stdout="Deleted 1 conversation(s).\n", stderr="")
+                with patch("core.telemetry.subprocess.run", return_value=ok_proc):
+                    ok_del, _ = telemetry.delete_conversation(cid)
+                self.assertTrue(ok_del)
+                self.assertNotIn(cid, hook_fast.load_state().get("custom_titles", {}))
+
+
 if __name__ == "__main__":
     unittest.main()

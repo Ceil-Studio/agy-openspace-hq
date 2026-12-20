@@ -127,6 +127,7 @@ def _default_state() -> dict[str, Any]:
         "compacted_sizes": {},
         "compacted_steps": {},
         "context_alert_buckets": {},
+        "custom_titles": {},
         "agents": {},
         "sessions": {},
         "active_packets": [],

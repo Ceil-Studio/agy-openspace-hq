@@ -469,6 +469,26 @@ switch slider {
     background-color: #cdd6f4;
     border-radius: 99px;
 }
+
+dialog.rename-dialog {
+    background-color: rgba(24, 24, 37, 0.98);
+    color: #cdd6f4;
+    border: 1px solid rgba(137, 180, 250, 0.48);
+    border-radius: 14px;
+}
+
+dialog.rename-dialog .dialog-vbox {
+    padding: 12px 14px 8px 14px;
+}
+
+dialog.rename-dialog .dialog-action-area {
+    padding: 4px 14px 12px 14px;
+}
+
+.dialog-error {
+    color: #f38ba8;
+    font-size: 11px;
+}
 """
 
 
@@ -514,6 +534,7 @@ class ControlPanel:
         self._search_timer: int | None = None
         self._refresh_inflight = False
         self.confirm_delete_id: str | None = None
+        self._rename_dialog: Gtk.Dialog | None = None
         self.status_msg = "Prêt • Échap masque sans stopper la tâche"
         self._quota_refresh_inflight = False
 
@@ -654,6 +675,9 @@ class ControlPanel:
         return True
 
     def _hide_panel(self) -> None:
+        if self._rename_dialog is not None:
+            self._rename_dialog.destroy()
+            self._rename_dialog = None
         self.window.hide()
         n_run = self.chat_view.running_count()
         if n_run > 0:
@@ -846,7 +870,20 @@ class ControlPanel:
         dot = "●" if c["is_active"] else ("⚠" if c["size_mb"] >= HEAVY_SIZE_MB else "○")
         dot_cls = "badge badge-green" if c["is_active"] else ("badge badge-peach" if c["size_mb"] >= HEAVY_SIZE_MB else "badge")
         top.pack_start(make_label(dot, dot_cls), False, False, 0)
-        top.pack_start(make_label(c["title"], "card-title", ellipsize=True), True, True, 0)
+        privacy_on = bool(self.snapshot.get("privacy_mode", False))
+        is_custom = bool(c.get("is_custom_title", False))
+        orig_title = "" if privacy_on else str(c.get("original_title") or c.get("title") or "")
+        title_lbl = make_label(c["title"], "card-title", ellipsize=True)
+        if is_custom and not privacy_on and orig_title:
+            title_lbl.set_tooltip_text(f"Titre d'origine : {orig_title}")
+        top.pack_start(title_lbl, True, True, 0)
+        if is_custom:
+            custom_badge = make_label("perso", "badge badge-mauve")
+            if not privacy_on and orig_title:
+                custom_badge.set_tooltip_text(f"Titre personnalisé • Origine : {orig_title}")
+            else:
+                custom_badge.set_tooltip_text("Titre personnalisé")
+            top.pack_start(custom_badge, False, False, 0)
         top.pack_start(make_label(f"{c['size_mb']:.1f} MB", "badge badge-yellow" if c["size_mb"] >= 25 else "badge"), False, False, 0)
         card.pack_start(top, False, False, 0)
 
@@ -889,6 +926,10 @@ class ControlPanel:
             )
         spacer = Gtk.Label()
         actions.pack_start(spacer, True, True, 0)
+
+        rename_btn = make_button("󰏫", "pill-btn", lambda _b, item=c: self._on_rename_conv(item))
+        rename_btn.set_tooltip_text("Renommer cette conversation")
+        actions.pack_start(rename_btn, False, False, 0)
 
         if not c["is_active"]:
             del_lbl = "Confirmer ?" if self.confirm_delete_id == c["id"] else "󰩺"
@@ -972,6 +1013,152 @@ class ControlPanel:
             self._refresh(force_rebuild=True, force_refresh=True)
             return False
         self._run_bg(lambda: delete_conversation(conv["id"]), _done)
+
+    def _on_rename_conv(self, c: dict[str, Any]) -> None:
+        if self._rename_dialog is not None:
+            self._rename_dialog.destroy()
+            self._rename_dialog = None
+
+        cid = str(c["id"])
+        privacy_on = bool(self.snapshot.get("privacy_mode", False))
+        is_custom = bool(c.get("is_custom_title", False))
+        orig_title = "" if privacy_on else str(c.get("original_title") or c.get("title") or "")
+        initial_title = "" if privacy_on else str(c.get("title") or "")
+
+        dialog = Gtk.Dialog(
+            title="Renommer la conversation",
+            transient_for=self.window,
+            modal=True,
+            destroy_with_parent=True,
+        )
+        dialog.set_decorated(False)
+        dialog.set_resizable(False)
+        dialog.set_default_size(440, -1)
+        dialog.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        dialog.set_border_width(0)
+        dialog.set_app_paintable(True)
+        screen = dialog.get_screen()
+        rgba_visual = screen.get_rgba_visual() if screen else None
+        if rgba_visual is not None:
+            dialog.set_visual(rgba_visual)
+        dialog.connect("draw", self._on_window_clear)
+        dialog.get_style_context().add_class("rename-dialog")
+        self._rename_dialog = dialog
+
+        def _on_destroy(_w: Gtk.Widget) -> None:
+            if self._rename_dialog is dialog:
+                self._rename_dialog = None
+
+        dialog.connect("destroy", _on_destroy)
+
+        content = dialog.get_content_area()
+        content.set_border_width(0)
+        content.set_spacing(8)
+
+        content.pack_start(make_label("󰏫  Renommer la conversation", "card-title"), False, False, 0)
+        sub_parts = [f"ID {cid[:8]}"]
+        if privacy_on:
+            sub_parts.append("Mode privé actif")
+        elif is_custom and orig_title:
+            sub_parts.append(f"Origine : {orig_title}")
+        content.pack_start(make_label("  •  ".join(sub_parts), "card-meta", ellipsize=True), False, False, 0)
+
+        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        entry = Gtk.Entry()
+        entry.set_placeholder_text("Nouveau titre...")
+        entry.set_text(initial_title)
+        entry.set_width_chars(34)
+        entry.set_activates_default(True)
+        entry_row.pack_start(entry, True, True, 0)
+
+        err_lbl = make_label("", "dialog-error", wrap=True)
+        err_lbl.set_no_show_all(True)
+
+        def _show_error(message: str) -> None:
+            err_lbl.set_text(message)
+            err_lbl.show()
+            self._set_status(message)
+
+        def _on_auto(_btn: Gtk.Button) -> None:
+            suggest_fn = getattr(_telemetry, "suggest_conversation_title", None)
+            if not callable(suggest_fn):
+                _show_error("Auto-suggestion indisponible (télémétrie non mise à jour).")
+                return
+            try:
+                suggested = str(suggest_fn(cid, fallback_text=orig_title) or "").strip()
+            except Exception as exc:
+                _show_error(f"Erreur auto-suggestion : {exc}")
+                return
+            if not suggested:
+                _show_error("Aucune suggestion disponible pour cette conversation.")
+                return
+            err_lbl.hide()
+            entry.set_text(suggested)
+            entry.grab_focus()
+            entry.set_position(-1)
+
+        auto_btn = make_button("Auto", "pill-btn pill-teal", _on_auto)
+        auto_btn.set_tooltip_text("Suggérer un titre automatiquement")
+        entry_row.pack_start(auto_btn, False, False, 0)
+        content.pack_start(entry_row, False, False, 0)
+        content.pack_start(err_lbl, False, False, 0)
+
+        resp_reset = 100
+        reset_btn = dialog.add_button("Réinitialiser", resp_reset)
+        cancel_btn = dialog.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        save_btn = dialog.add_button("Enregistrer", Gtk.ResponseType.OK)
+
+        reset_btn.get_style_context().add_class("pill-btn")
+        reset_btn.set_tooltip_text("Restaurer le titre d'origine")
+        cancel_btn.get_style_context().add_class("pill-btn")
+        save_btn.get_style_context().add_class("pill-btn")
+        save_btn.get_style_context().add_class("pill-primary")
+        save_btn.set_can_default(True)
+
+        action_area = dialog.get_action_area()
+        action_area.set_border_width(0)
+        action_area.set_spacing(6)
+        action_area.set_homogeneous(False)
+        action_area.set_child_secondary(reset_btn, True)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        save_btn.grab_default()
+
+        def _apply_title(title_val: str, is_reset: bool = False) -> bool:
+            set_fn = getattr(_telemetry, "set_conversation_title", None)
+            if not callable(set_fn):
+                _show_error("Renommage indisponible (télémétrie non mise à jour).")
+                return False
+            try:
+                ok, msg = set_fn(cid, title_val)
+            except Exception as exc:
+                _show_error(f"Erreur d'enregistrement : {exc}")
+                return False
+            if not ok:
+                _show_error(msg or "Impossible d'enregistrer le titre.")
+                entry.grab_focus()
+                return False
+            fallback = f"Titre réinitialisé : {cid[:8]}" if (is_reset or not title_val) else f"Titre enregistré : {cid[:8]}"
+            self._set_status(msg or fallback)
+            self._refresh(force_rebuild=False, force_refresh=True)
+            GLib.idle_add(lambda: (self._rebuild_content() or False))
+            return True
+
+        def _on_response(_dlg: Gtk.Dialog, resp_id: int) -> None:
+            if resp_id == Gtk.ResponseType.OK:
+                new_title = entry.get_text().strip()
+                if _apply_title(new_title, is_reset=(new_title == "")):
+                    dialog.destroy()
+            elif resp_id == resp_reset:
+                if _apply_title("", is_reset=True):
+                    dialog.destroy()
+            else:
+                dialog.destroy()
+
+        dialog.connect("response", _on_response)
+        dialog.show_all()
+        entry.grab_focus()
+        if initial_title:
+            entry.select_region(0, -1)
 
     # ─── TAB 2 : AGENTS & BUREAUX ───────────────────────────────────────────
     def _build_agents_tab(self) -> None:
