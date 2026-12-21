@@ -677,6 +677,130 @@ class TestOpenSpaceIsoLayout(unittest.TestCase):
                                 break
         self.assertEqual(collisions, [], f"curve collisions: {collisions[:5]}")
 
+    def test_coffee_break_lounge_logic_render_and_hit_test(self) -> None:
+        import cairo
+        from ui import openspace_iso
+        from ui.openspace_scene import OpenSpaceScene
+
+        now = 1_700_000_000.0
+        # is_coffee_break decision table
+        self.assertTrue(OpenSpaceScene.is_coffee_break({}, now=now))
+        self.assertFalse(OpenSpaceScene.is_coffee_break({"demo_mode": True}, now=now))
+        self.assertFalse(OpenSpaceScene.is_coffee_break({"active_conversation_count": 1}, now=now))
+        self.assertTrue(
+            OpenSpaceScene.is_coffee_break(
+                {
+                    "heavy_count": 2,
+                    "active_agent_count": 1,
+                    "agents": {"context-optimizer": {"status": "reviewing", "updated_at": 0}},
+                },
+                now=now,
+            )
+        )
+        self.assertTrue(
+            OpenSpaceScene.is_coffee_break(
+                {
+                    "heavy_count": 2,
+                    "active_agent_count": 1,
+                    "agents": {"context-optimizer": {"status": "reviewing", "updated_at": now - 300.0}},
+                },
+                now=now,
+            )
+        )
+        self.assertFalse(
+            OpenSpaceScene.is_coffee_break(
+                {
+                    "heavy_count": 2,
+                    "active_agent_count": 1,
+                    "agents": {"context-optimizer": {"status": "reviewing", "updated_at": now - 30.0}},
+                },
+                now=now,
+            )
+        )
+        self.assertFalse(
+            OpenSpaceScene.is_coffee_break({"agents": {"dev-ui": {"status": "working"}}}, now=now)
+        )
+        self.assertFalse(
+            OpenSpaceScene.is_coffee_break({"packets": [{"ts": now - 1.2}]}, now=now)
+        )
+        self.assertTrue(
+            OpenSpaceScene.is_coffee_break({"packets": [{"ts": now - 3.5}]}, now=now)
+        )
+        self.assertFalse(OpenSpaceScene.is_coffee_break({"active_agent_count": 1}, now=now))
+        # Robust timestamp & counter parsing (ISO-8601, NaN/inf/future, malformed strings)
+        from datetime import datetime, timezone
+        iso_fresh = datetime.fromtimestamp(now - 30.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        self.assertFalse(
+            OpenSpaceScene.is_coffee_break(
+                {"heavy_count": 2, "agents": {"context-optimizer": {"status": "reviewing", "updated_at": iso_fresh}}},
+                now=now,
+            )
+        )
+        for bad_upd in (float("nan"), float("inf"), now + 60.0):
+            self.assertTrue(
+                OpenSpaceScene.is_coffee_break(
+                    {"heavy_count": 2, "agents": {"context-optimizer": {"status": "reviewing", "updated_at": bad_upd}}},
+                    now=now,
+                )
+            )
+        self.assertTrue(
+            OpenSpaceScene.is_coffee_break(
+                {"active_conversation_count": "bad", "heavy_count": "bad", "active_agent_count": "bad"},
+                now=now,
+            )
+        )
+        self.assertTrue(OpenSpaceScene.is_coffee_break({"packets": [{"ts": "bad"}]}, now=now))
+
+        # verify_layout covers LOUNGE_AGENT_POS and lounge bounds/collisions
+        roster = telemetry.load_roster()
+        self.assertEqual(len(openspace_iso.LOUNGE_AGENT_POS), 14)
+        self.assertEqual(openspace_iso.verify_layout(roster), [])
+
+        # Render in coffee break mode -> alpha == 255 on edges, lounge hit-tests & tooltip bounds
+        scene = OpenSpaceScene(roster)
+        self.assertEqual(scene.lounge_dirty_rect(), openspace_iso.LOUNGE_DIRTY_RECT)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, scene.width, scene.height)
+        cr = cairo.Context(surf)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        idle_snap = {
+            "demo_mode": False,
+            "heavy_count": 2,
+            "active_agent_count": 1,
+            "active_conversation_count": 0,
+            "agents": {"context-optimizer": {"status": "reviewing", "updated_at": 0}},
+            "context": {},
+            "usage": {},
+        }
+        scene.render(cr, idle_snap, 2.4, hovered={"type": "agent", "id": "dev-builder"})
+        surf.flush()
+        buf = surf.get_data()
+        stride = surf.get_stride()
+        for x in range(0, scene.width, 32):
+            self.assertEqual(buf[(scene.height - 1) * stride + x * 4 + 3], 255)
+        for y in range(0, scene.height, 32):
+            self.assertEqual(buf[y * stride + (scene.width - 1) * 4 + 3], 255)
+
+        for aid in ("ceo", "dev-builder", "qa-verifier"):
+            lx, ly = openspace_iso.LOUNGE_AGENT_POS[aid]
+            hit = scene.hit_test(lx, ly - 18.0)
+            self.assertIsNotNone(hit, f"missing lounge hit for {aid}")
+            assert hit is not None
+            self.assertEqual((hit["type"], hit["id"]), ("agent", aid))
+
+        tx, _ty, _tw, _th = scene._tooltip_rect("dev-builder")
+        self.assertGreaterEqual(tx, 24.0)
+        hrect = scene.hover_dirty_rect({"type": "agent", "id": "dev-builder"})
+        self.assertIsNotNone(hrect)
+
+        # Back to demo mode -> desk hit-test still intact
+        scene.render(cr, {"demo_mode": True, "agents": {}, "context": {}, "usage": {}}, 1.0)
+        hit_ceo = scene.hit_test(956, 272)
+        self.assertIsNotNone(hit_ceo)
+        assert hit_ceo is not None
+        self.assertEqual((hit_ceo["type"], hit_ceo["id"]), ("agent", "ceo"))
+
+
 
 
 class TestIssue1Fixes(unittest.TestCase):

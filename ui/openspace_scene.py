@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections import OrderedDict
+from datetime import datetime, timezone
 from typing import Any
 
 import cairo
@@ -22,6 +23,10 @@ from ui.openspace_iso import (  # noqa: E402
     CARTOUCHE_W,
     CONSOLE_RECTS,
     HALO_RADIUS,
+    LOUNGE_AGENT_POS,
+    LOUNGE_AGENT_SCALE,
+    LOUNGE_BADGE_RECT,
+    LOUNGE_DIRTY_RECT,
     ROOM_BADGES,
     ROOM_DRAW_ORDER,
     ROOMS_ISO,
@@ -31,10 +36,15 @@ from ui.openspace_iso import (  # noqa: E402
     draw_console_arms,
     draw_iso_agent_body,
     draw_iso_backdrop,
+    draw_iso_character,
+    draw_iso_desk_chair,
+    draw_iso_lounge_fx,
+    draw_iso_lounge_static,
     draw_iso_room,
     eval_bezier,
     hex_rgb,
     link_bezier,
+    lounge_dirty_box,
     point_in_room_iso,
     poly,
     room_floor_poly,
@@ -58,6 +68,41 @@ def _rects_intersect(
     a: tuple[float, float, float, float], b: tuple[float, float, float, float]
 ) -> bool:
     return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_ts(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        ts = float(val)
+        return ts if math.isfinite(ts) else None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return None
+        try:
+            ts = float(s)
+            return ts if math.isfinite(ts) else None
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            ts = dt.timestamp()
+            return ts if math.isfinite(ts) else None
+        except ValueError:
+            return None
+    return None
 
 
 class _TextSpriteCache:
@@ -205,6 +250,11 @@ class OpenSpaceScene:
         # Precompute painter's order for agents (ascending y so front agents sit cleanly on top)
         self._agents_draw_order = sorted(self.agents, key=lambda a: agent_anchor(a["id"])[1])
         self._agents_hit_order = list(reversed(self._agents_draw_order))
+        self._lounge_draw_order = sorted(
+            (a for a in self.agents if a["id"] in LOUNGE_AGENT_POS),
+            key=lambda a: LOUNGE_AGENT_POS[a["id"]][1],
+        )
+        self._coffee_break: bool = False
         self._server_leds = server_led_anchors()
         self._small_boxes = small_animated_boxes_iso()
 
@@ -219,8 +269,45 @@ class OpenSpaceScene:
         self._header_cache: tuple[tuple, cairo.ImageSurface] | None = None
 
         self._agent_hitboxes: list[dict[str, Any]] = []
+        self._lounge_agent_hitboxes: list[dict[str, Any]] = []
         self._console_hitboxes: list[dict[str, Any]] = []
         self._build_hitboxes()
+
+    @staticmethod
+    def is_coffee_break(snapshot: dict[str, Any], now: float | None = None) -> bool:
+        """Return True when all real agents are idle and no demo/conversation/packet is active."""
+        if not snapshot:
+            return True
+        if bool(snapshot.get("demo_mode", False)):
+            return False
+        if _safe_int(snapshot.get("active_conversation_count", 0)) > 0:
+            return False
+        now_ts = time.time() if now is None else float(now)
+        for pkt in snapshot.get("packets", []) or []:
+            if not isinstance(pkt, dict):
+                continue
+            ts = _parse_ts(pkt.get("ts"))
+            if ts is None:
+                continue
+            if 0.0 <= (now_ts - ts) < 3.2:
+                return False
+        agents = snapshot.get("agents")
+        heavy_count = _safe_int(snapshot.get("heavy_count", 0))
+        if isinstance(agents, dict) and agents:
+            for aid, rec in agents.items():
+                if not isinstance(rec, dict):
+                    continue
+                status = str(rec.get("status") or "idle")
+                if status not in ("working", "thinking", "reviewing"):
+                    continue
+                # core/telemetry.py synthetically marks context-optimizer as reviewing when heavy_convs > 0
+                if aid == "context-optimizer" and status == "reviewing" and heavy_count > 0:
+                    upd = _parse_ts(rec.get("updated_at"))
+                    if upd is None or not (0.0 <= (now_ts - upd) <= 180.0):
+                        continue
+                return False
+            return True
+        return _safe_int(snapshot.get("active_agent_count", 0)) <= 0
 
     def _build_hitboxes(self) -> None:
         self._agent_hitboxes = []
@@ -233,6 +320,15 @@ class OpenSpaceScene:
                 "id": aid,
                 "rect": [dx - CARTOUCHE_W / 2.0, dy - 74.0, CARTOUCHE_W, 74.0 + CARTOUCHE_DY2],
             })
+        self._lounge_agent_hitboxes = []
+        for a in reversed(self._lounge_draw_order):
+            aid = a["id"]
+            lx, ly = LOUNGE_AGENT_POS[aid]
+            self._lounge_agent_hitboxes.append({
+                "type": "agent",
+                "id": aid,
+                "rect": [lx - 14.0, ly - 44.0, 28.0, 44.0],
+            })
         self._console_hitboxes = []
         for _rid, (x1, y1, x2, y2) in CONSOLE_RECTS.items():
             self._console_hitboxes.append({
@@ -244,6 +340,11 @@ class OpenSpaceScene:
         self._ticker_hb = {"type": "ticker", "id": "events", "rect": [42, 1164, 1836, 30]}
 
     def hit_test(self, x: float, y: float) -> dict[str, Any] | None:
+        if self._coffee_break:
+            for hb in self._lounge_agent_hitboxes:
+                rx, ry, rw, rh = hb["rect"]
+                if rx <= x <= rx + rw and ry <= y <= ry + rh:
+                    return hb
         for hb in self._agent_hitboxes:
             rx, ry, rw, rh = hb["rect"]
             if rx <= x <= rx + rw and ry <= y <= ry + rh:
@@ -270,8 +371,16 @@ class OpenSpaceScene:
         return [min(xs) - 6.0, min(ys) - 6.0, max(xs) - min(xs) + 12.0, max(ys) - min(ys) + 12.0]
 
     def _tooltip_rect(self, agent_id: str) -> tuple[float, float, float, float]:
-        dx, dy = agent_anchor(agent_id)
         tw, th = 294.0, 108.0
+        if self._coffee_break and agent_id in LOUNGE_AGENT_POS:
+            lx, ly = LOUNGE_AGENT_POS[agent_id]
+            tx = max(24.0, min(self.width - tw - 24.0, lx - tw / 2.0))
+            if ly > 640.0:
+                ty = max(78.0, ly - 158.0)
+            else:
+                ty = min(self.height - th - 52.0, ly + 18.0)
+            return (tx, ty, tw, th)
+        dx, dy = agent_anchor(agent_id)
         tx = max(24.0, min(self.width - tw - 24.0, dx - tw / 2.0))
         if dy > 290.0:
             ty = max(78.0, dy - 184.0)
@@ -281,6 +390,9 @@ class OpenSpaceScene:
 
     def agent_dirty_rect(self, agent_id: str, active: bool = False) -> tuple[int, int, int, int]:
         return agent_dirty_box(agent_id, active=active)
+
+    def lounge_dirty_rect(self) -> tuple[int, int, int, int]:
+        return lounge_dirty_box()
 
     def small_animated_boxes(self) -> list[tuple[int, int, int, int]]:
         return list(self._small_boxes)
@@ -293,13 +405,23 @@ class OpenSpaceScene:
             aid = hit["id"]
             if aid not in self.agents_by_id:
                 return None
-            ax, ay, aw, ah = self.agent_dirty_rect(aid, active=True)
+            ax, ay, aw, ah = self.agent_dirty_rect(aid, active=not self._coffee_break)
             tx, ty, tw, th = self._tooltip_rect(aid)
-            x1 = int(math.floor(min(ax, tx) - 4))
-            y1 = int(math.floor(min(ay, ty) - 4))
-            x2 = int(math.ceil(max(ax + aw, tx + tw) + 4))
-            y2 = int(math.ceil(max(ay + ah, ty + th) + 4))
-            return (x1, y1, x2 - x1, y2 - y1)
+            x1 = min(ax, tx)
+            y1 = min(ay, ty)
+            x2 = max(ax + aw, tx + tw)
+            y2 = max(ay + ah, ty + th)
+            if self._coffee_break:
+                lx, ly, lw, lh = self.lounge_dirty_rect()
+                x1 = min(x1, lx)
+                y1 = min(y1, ly)
+                x2 = max(x2, lx + lw)
+                y2 = max(y2, ly + lh)
+            ix1 = int(math.floor(x1 - 4))
+            iy1 = int(math.floor(y1 - 4))
+            ix2 = int(math.ceil(x2 + 4))
+            iy2 = int(math.ceil(y2 + 4))
+            return (ix1, iy1, ix2 - ix1, iy2 - iy1)
         if htype in ("room", "context_wall", "header", "ticker"):
             rx, ry, rw, rh = hit["rect"]
             return (int(math.floor(rx - 4)), int(math.floor(ry - 4)), int(math.ceil(rw + 8)), int(math.ceil(rh + 8)))
@@ -381,9 +503,10 @@ class OpenSpaceScene:
         # 2. Architectural inter-room data cables behind/between dioramas
         self._draw_static_links(cr)
 
-        # 3. 7 floating low-poly architectural dioramas
+        # 3. 7 floating low-poly architectural dioramas + two-deck coffee lounge
         for rid in ROOM_DRAW_ORDER:
             draw_iso_room(cr, rid)
+        draw_iso_lounge_static(cr)
 
         # 4. Sleek horizontal connector arms linking consoles to dioramas
         draw_console_arms(cr)
@@ -480,6 +603,37 @@ class OpenSpaceScene:
         self._draw_text(cr, "● À CORRIGER", x1 + 10, y1 + 36.5, size=8.2, color="#f9e2af", bold=True, pixel_scale=s)
         self._draw_text(cr, "2× max", x1 + 98, y1 + 36.5, size=8.0, color="#9399b2", pixel_scale=s)
 
+    def _draw_lounge_badge(self, cr: cairo.Context, active: bool, s: float) -> None:
+        x1, y1, x2, y2 = LOUNGE_BADGE_RECT
+        bw, bh = x2 - x1, y2 - y1
+        rounded_rect(cr, x1, y1, bw, bh, 10)
+        if active:
+            set_rgba(cr, "#1f1816", 0.94)
+            cr.fill_preserve()
+            set_rgba(cr, "#fab387", 0.70)
+            cr.set_line_width(1.25)
+            cr.stroke()
+            rounded_rect(cr, x1 + 7, y1 + 7, 3.0, bh - 14, 1.5)
+            set_rgba(cr, "#f9e2af", 0.96)
+            cr.fill()
+            self._draw_text(
+                cr, "☕ Pause café", x1 + bw * 0.5 + 3.0, y1 + (bh - 13) * 0.5 - 0.5,
+                size=10.2, color="#f9e2af", bold=True, align="center", max_width=bw - 24, pixel_scale=s,
+            )
+        else:
+            set_rgba(cr, "#141824", 0.78)
+            cr.fill_preserve()
+            set_rgba(cr, "#fab387", 0.28)
+            cr.set_line_width(1.0)
+            cr.stroke()
+            rounded_rect(cr, x1 + 7, y1 + 7, 3.0, bh - 14, 1.5)
+            set_rgba(cr, "#fab387", 0.52)
+            cr.fill()
+            self._draw_text(
+                cr, "Coin café", x1 + bw * 0.5 + 2.0, y1 + (bh - 13) * 0.5 - 0.5,
+                size=9.6, color="#a6adc8", bold=True, align="center", max_width=bw - 24, pixel_scale=s,
+            )
+
     def render(
         self,
         cr: cairo.Context,
@@ -511,6 +665,10 @@ class OpenSpaceScene:
             self._draw_header_strip(cr, snapshot, demo_mode, t, scale_q)
             return
 
+        now = time.time()
+        coffee_break = self.is_coffee_break(snapshot, now=now)
+        self._coffee_break = coffee_break
+
         if demo_mode:
             d_agents, d_packets, d_events = self._demo.build_overlay(t)
             for aid, st in d_agents.items():
@@ -520,11 +678,17 @@ class OpenSpaceScene:
                 agent_states[aid] = st
             packets.extend(d_packets)
             recent_events = d_events[:3]
-        else:
-            now = time.time()
+        elif not coffee_break:
             for pkt in snapshot.get("packets", []) or []:
-                age = now - float(pkt.get("ts", now))
-                prog = age / 3.2
+                if not isinstance(pkt, dict):
+                    continue
+                try:
+                    ts = float(pkt.get("ts", now))
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(ts):
+                    continue
+                prog = (now - ts) / 3.2
                 if 0.0 <= prog < 1.0:
                     packets.append({**pkt, "progress": prog})
 
@@ -579,17 +743,17 @@ class OpenSpaceScene:
         for agent in self._agents_draw_order:
             aid = agent["id"]
             st = agent_states.get(aid, {"status": "idle", "task": ""})
-            status = str(st.get("status") or "idle")
-            active = status in ("working", "thinking", "reviewing")
+            status = "idle" if coffee_break else str(st.get("status") or "idle")
+            active = (not coffee_break) and status in ("working", "thinking", "reviewing")
             is_hov = bool(hovered and hovered["type"] == "agent" and hovered["id"] == aid)
-            bx, by, bw, bh = self.agent_dirty_rect(aid, active=(active or is_hov))
+            bx, by, bw, bh = self.agent_dirty_rect(aid, active=(active or (is_hov and not coffee_break)))
             if not _rects_intersect(clip, (bx, by, bx + bw, by + bh)):
                 continue
             vis_agents.append((agent, st, status, active, is_hov))
 
         # Pass 0: soft radial halos underneath all furniture & text
         for agent, _st, status, active, is_hov in vis_agents:
-            if not (active or is_hov):
+            if not (active or (is_hov and not coffee_break)):
                 continue
             aid = agent["id"]
             dx, dy = agent_anchor(aid)
@@ -601,16 +765,40 @@ class OpenSpaceScene:
             cr.set_source_surface(halo, dx - HALO_RADIUS, dy - 16.0 - HALO_RADIUS)
             cr.paint_with_alpha(pulse)
 
-        # Pass 1: chairs + faceted characters + desks + monitors
+        # Pass 1: chairs + faceted characters + desks + monitors (or empty desks during coffee break)
         for agent, _st, status, _active, is_hov in vis_agents:
             aid = agent["id"]
             phase = (sum(ord(c) for c in aid) % 100) / 10.0
             room_accent = ROOMS_ISO[agent["room"]]["accent"]
-            draw_iso_agent_body(cr, agent, status, t, phase, is_hov, room_accent)
+            if coffee_break:
+                draw_iso_desk_chair(cr, agent, "idle", t, phase, is_hov, room_accent, occupied=False)
+            else:
+                draw_iso_agent_body(cr, agent, status, t, phase, is_hov, room_accent)
 
         # Pass 2: crisp geometric status bubbles & unobstructed 138x34 horizontal cartouches
         for agent, st, status, active, is_hov in vis_agents:
-            self._draw_agent_hud(cr, agent, st, status, active, t, is_hov, scale_q)
+            if coffee_break:
+                self._draw_agent_hud(
+                    cr, agent, {"status": "idle", "task": "En pause ☕"}, "idle", False, t, is_hov, scale_q, coffee_break=True
+                )
+            else:
+                self._draw_agent_hud(cr, agent, st, status, active, t, is_hov, scale_q)
+
+        # Coffee break lounge FX, badge & chatting agents (culled by clip)
+        lx, ly, lw, lh = LOUNGE_DIRTY_RECT
+        if _rects_intersect(clip, (lx, ly, lx + lw, ly + lh)):
+            draw_iso_lounge_fx(cr, t, coffee_break)
+            self._draw_lounge_badge(cr, coffee_break, scale_q)
+            if coffee_break:
+                for agent in self._lounge_draw_order:
+                    aid = agent["id"]
+                    ax_l, ay_l = LOUNGE_AGENT_POS[aid]
+                    phase = (sum(ord(c) for c in aid) % 100) / 10.0
+                    is_hov = bool(hovered and hovered["type"] == "agent" and hovered["id"] == aid)
+                    draw_iso_character(
+                        cr, agent, ax_l, ay_l, t, phase,
+                        scale=LOUNGE_AGENT_SCALE, active=False, hovered=is_hov, holding_cup=True,
+                    )
 
         # Moving packets along shared bezier curves
         for idx, pkt in enumerate(packets):
@@ -910,6 +1098,7 @@ class OpenSpaceScene:
         t: float,
         hovered: bool,
         s: float,
+        coffee_break: bool = False,
     ) -> None:
         aid = agent["id"]
         dx, dy = agent_anchor(aid)
@@ -980,19 +1169,32 @@ class OpenSpaceScene:
         cx = dx - CARTOUCHE_W / 2.0
         cy = dy + CARTOUCHE_DY1
         rounded_rect(cr, cx, cy, CARTOUCHE_W, CARTOUCHE_H, 8.0)
-        set_rgba(cr, "#141824", 0.97 if hovered else 0.92)
-        cr.fill_preserve()
-        set_rgba(cr, color if (active or hovered) else room_accent, 0.72 if (active or hovered) else 0.36)
-        cr.set_line_width(1.25 if (active or hovered) else 1.0)
-        cr.stroke()
+        if coffee_break:
+            set_rgba(cr, "#141824", 0.90 if hovered else 0.72)
+            cr.fill_preserve()
+            set_rgba(cr, color if hovered else "#fab387", 0.56 if hovered else 0.22)
+            cr.set_line_width(1.15 if hovered else 0.9)
+            cr.stroke()
+        else:
+            set_rgba(cr, "#141824", 0.97 if hovered else 0.92)
+            cr.fill_preserve()
+            set_rgba(cr, color if (active or hovered) else room_accent, 0.72 if (active or hovered) else 0.36)
+            cr.set_line_width(1.25 if (active or hovered) else 1.0)
+            cr.stroke()
 
         first_name = agent["name"].split()[0]
         short_role = agent.get("short_role") or agent["role"].split("&")[0].strip()
         self._draw_text(
             cr, f"{first_name} • {short_role}", dx, cy + 4.5,
-            size=9.4, color="#eef2ff", bold=True, align="center", max_width=CARTOUCHE_W - 10, pixel_scale=s,
+            size=9.4, color="#cfd6ed" if coffee_break else "#eef2ff", bold=True, align="center",
+            max_width=CARTOUCHE_W - 10, pixel_scale=s,
         )
-        if task:
+        if coffee_break:
+            self._draw_text(
+                cr, task or "En pause ☕", dx, cy + 18.2,
+                size=8.0, color="#d8bfa0", align="center", max_width=CARTOUCHE_W - 12, pixel_scale=s,
+            )
+        elif task:
             self._draw_text(
                 cr, task, dx, cy + 18.2,
                 size=8.0, color=color, align="center", max_width=CARTOUCHE_W - 12, pixel_scale=s,
@@ -1115,8 +1317,12 @@ class OpenSpaceScene:
     ) -> None:
         rx, ry, rw, rh = 42, 1166, 1836, 26
         if not events:
-            txt = "Bureau calme — lancez une session CEO depuis Waybar ou activez le mode Démo."
-            col = "#9399b2"
+            txt = (
+                "☕ Pause café en cours — lancez une session CEO depuis Waybar ou activez le mode Démo."
+                if self._coffee_break
+                else "Bureau calme — lancez une session CEO depuis Waybar ou activez le mode Démo."
+            )
+            col = "#c9b59e" if self._coffee_break else "#9399b2"
         else:
             prefix = "SIMULATION • " if demo_mode else "FLUX LIVE • "
             parts = []
@@ -1155,7 +1361,8 @@ class OpenSpaceScene:
         self._draw_text(cr, f"{agent['name']}  ({agent['model']})", tx + 14, ty + 11, size=11.5, color=agent["color"], bold=True, pixel_scale=s)
         self._draw_text(cr, agent["role"], tx + 14, ty + 28, size=9.8, color="#bac2de", pixel_scale=s)
         self._draw_text(cr, f"« {agent['motto']} »", tx + 14, ty + 47, size=9.2, color="#f9e2af", italic=True, max_width=tw - 28, pixel_scale=s)
-        self._draw_text(cr, f"Clic : ouvrir la fiche • État : {st.get('status', 'idle')}", tx + 14, ty + 68, size=9.0, color="#9399b2", pixel_scale=s)
+        state_txt = "Pause café" if (self._coffee_break and st.get("status", "idle") == "idle") else st.get("status", "idle")
+        self._draw_text(cr, f"Clic : ouvrir la fiche • État : {state_txt}", tx + 14, ty + 68, size=9.0, color="#9399b2", pixel_scale=s)
         is_real = str(st.get("source") or "inferred") == "real"
         src_label = "réelle" if is_real else "inférée"
         self._draw_text(cr, f"Activité : {src_label}", tx + 14, ty + 84, size=9.0, color="#a6e3a1" if is_real else "#a6adc8", pixel_scale=s)

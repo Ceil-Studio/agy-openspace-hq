@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 import signal
 import socket
@@ -164,6 +165,7 @@ class OpenSpaceWallpaper:
         self._prev_packet_boxes: list[tuple[int, int, int, int]] = []
         self._prev_snap_sig: tuple = self._snap_signature(self.snapshot)
         self._had_demo = bool(self.snapshot.get("demo_mode"))
+        self._had_coffee = OpenSpaceScene.is_coffee_break(self.snapshot)
         self._last_demo_step = -1
         self._tick_id: int | None = None
         self.start_time = time.monotonic()
@@ -583,9 +585,11 @@ class OpenSpaceWallpaper:
             self.snapshot = snap
             sig = self._snap_signature(snap)
             demo_now = bool(snap.get("demo_mode"))
-            changed = (sig != self._prev_snap_sig) or (demo_now != self._had_demo)
+            coffee_now = OpenSpaceScene.is_coffee_break(snap)
+            changed = (sig != self._prev_snap_sig) or (demo_now != self._had_demo) or (coffee_now != self._had_coffee)
             self._prev_snap_sig = sig
             self._had_demo = demo_now
+            self._had_coffee = coffee_now
             if changed:
                 if self._occluded:
                     fit, ox, oy, aw, ah = self._canvas_metrics(self.area)
@@ -608,8 +612,15 @@ class OpenSpaceWallpaper:
             now = time.time()
             pkts = []
             for p in self.snapshot.get("packets", []) or []:
-                age = now - float(p.get("ts", now))
-                prog = age / 3.2
+                if not isinstance(p, dict):
+                    continue
+                try:
+                    ts = float(p.get("ts", now))
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(ts):
+                    continue
+                prog = (now - ts) / 3.2
                 if 0.0 <= prog < 1.0:
                     pkts.append({**p, "progress": prog})
         for idx, pkt in enumerate(pkts):
@@ -630,9 +641,18 @@ class OpenSpaceWallpaper:
 
         pkt_boxes = self._packet_boxes_now(t)
         demo_on = bool(self.snapshot.get("demo_mode"))
+        coffee_now = OpenSpaceScene.is_coffee_break(self.snapshot)
+        if coffee_now != self._had_coffee:
+            self._had_coffee = coffee_now
+            self._prev_packet_boxes.clear()
+            self.area.queue_draw()
         agents = self.snapshot.get("agents", {})
-        has_active_agent = demo_on or bool(pkt_boxes) or any(
-            rec.get("status") in ("working", "thinking", "reviewing") for rec in agents.values()
+        has_active_agent = (not coffee_now) and (
+            demo_on
+            or bool(pkt_boxes)
+            or any(
+                rec.get("status") in ("working", "thinking", "reviewing") for rec in agents.values()
+            )
         )
         on_bat = _is_on_battery()
         if has_active_agent:
@@ -654,11 +674,15 @@ class OpenSpaceWallpaper:
 
         for bx, by, bw, bh in self._small_animated_boxes():
             self._queue_canvas_rect(fit, ox, oy, aw, ah, bx, by, bw, bh)
-        for ag in self.scene.agents:
-            st = agents.get(ag["id"], {}).get("status", "idle")
-            is_act = demo_on or st in ("working", "thinking", "reviewing", "done")
-            bx, by, bw, bh = self.scene.agent_dirty_rect(ag["id"], is_act)
+        if coffee_now:
+            bx, by, bw, bh = self.scene.lounge_dirty_rect()
             self._queue_canvas_rect(fit, ox, oy, aw, ah, bx, by, bw, bh)
+        else:
+            for ag in self.scene.agents:
+                st = agents.get(ag["id"], {}).get("status", "idle")
+                is_act = demo_on or st in ("working", "thinking", "reviewing", "done")
+                bx, by, bw, bh = self.scene.agent_dirty_rect(ag["id"], is_act)
+                self._queue_canvas_rect(fit, ox, oy, aw, ah, bx, by, bw, bh)
 
         # In demo mode, agent task badges & ticker change every 2.1s -> full redraw once per step
         if demo_on:

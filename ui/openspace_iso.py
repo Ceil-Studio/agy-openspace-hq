@@ -151,6 +151,49 @@ CONSOLE_RECTS: dict[str, tuple[int, int, int, int]] = {
 }
 VERDICT_LEGEND_RECT: tuple[int, int, int, int] = (1460, 456, 1636, 514)
 
+# Two-deck Coffee Break Lounge ("Coin pause café") left of dev_core
+LOUNGE_DECK_TOP: dict[str, Any] = {
+    "U": 116.0, "V": 116.0, "H": 46.0, "T": 6.0, "D": 14.0,
+    "ax": 148.0, "ay": 494.0,
+    "floor_style": "planks_oak",
+    "floor_a": "#c9a176", "floor_b": "#bc9166",
+    "wall_a": "#eee0cb", "wall_b": "#dfd0b8", "wall_cap": "#f9f1e4",
+    "slab_l": "#7a5743", "slab_r": "#52392d", "slab_lip": "#e8cfae",
+    "trim": "#634434",
+    "accent": "#fab387",
+}
+LOUNGE_DECK_BOT: dict[str, Any] = {
+    "U": 116.0, "V": 116.0, "H": 0.0, "T": 6.0, "D": 14.0,
+    "ax": 148.0, "ay": 710.0,
+    "floor_style": "planks_birch",
+    "floor_a": "#c49c74", "floor_b": "#b78d64",
+    "wall_a": "#eee0cb", "wall_b": "#dfd0b8", "wall_cap": "#f9f1e4",
+    "slab_l": "#70503e", "slab_r": "#4b3428", "slab_lip": "#e6cba8",
+    "trim": "#5e4132",
+    "accent": "#f9e2af",
+}
+LOUNGE_BADGE_RECT: tuple[int, int, int, int] = (56, 404, 240, 434)
+LOUNGE_DIRTY_RECT: tuple[int, int, int, int] = (16, 398, 259, 492)
+LOUNGE_AGENT_SCALE = 0.66
+
+# 14 lounge standing/chatting spots sorted by ascending y (painter's order)
+LOUNGE_AGENT_POS: dict[str, tuple[float, float]] = {
+    "scout-researcher": (184.0, 534.0),
+    "scope-guardian": (118.0, 536.0),
+    "ceo": (154.0, 548.0),
+    "prompt-refiner": (82.0, 552.0),
+    "memory-scribe": (202.0, 566.0),
+    "systems-architect": (118.0, 574.0),
+    "devil-advocate": (148.0, 740.0),
+    "dev-ui": (108.0, 752.0),
+    "context-optimizer": (188.0, 752.0),
+    "dev-builder": (74.0, 768.0),
+    "model-router": (222.0, 768.0),
+    "dev-ops": (104.0, 790.0),
+    "usage-auditor": (192.0, 790.0),
+    "qa-verifier": (148.0, 800.0),
+}
+
 # Rack footprint in dev_core
 DEV_RACK_SPEC = {"u0": 344.0, "v0": 12.0, "du": 32.0, "dv": 34.0, "dz": 54.0}
 
@@ -246,8 +289,12 @@ def agent_dirty_box(agent_id: str, active: bool = False) -> tuple[int, int, int,
     return (x1, y1, x2 - x1, y2 - y1)
 
 
-def room_floor_poly(room_id: str) -> list[tuple[float, float]]:
-    sp = ROOMS_ISO[room_id]
+def lounge_dirty_box() -> tuple[int, int, int, int]:
+    """Return (x, y, w, h) dirty rectangle covering the entire coffee break lounge."""
+    return LOUNGE_DIRTY_RECT
+
+
+def _deck_floor_poly(sp: dict[str, Any]) -> list[tuple[float, float]]:
     ax, ay, U, V = sp["ax"], sp["ay"], sp["U"], sp["V"]
     return [
         proj(ax, ay, 0.0, 0.0, 0.0),
@@ -255,6 +302,18 @@ def room_floor_poly(room_id: str) -> list[tuple[float, float]]:
         proj(ax, ay, U, V, 0.0),
         proj(ax, ay, 0.0, V, 0.0),
     ]
+
+
+def _point_in_deck_iso(sp: dict[str, Any], x: float, y: float, margin: float = 0.0) -> bool:
+    rx = x - sp["ax"]
+    ry = y - sp["ay"]
+    u = ry + 0.5 * rx
+    v = ry - 0.5 * rx
+    return margin <= u <= sp["U"] - margin and margin <= v <= sp["V"] - margin
+
+
+def room_floor_poly(room_id: str) -> list[tuple[float, float]]:
+    return _deck_floor_poly(ROOMS_ISO[room_id])
 
 
 def point_in_room_iso(room_id: str, x: float, y: float) -> bool:
@@ -1750,99 +1809,406 @@ def draw_console_arms(cr: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Coffee break lounge ("Coin pause café" — two floating decks & timber bridge)
+# ---------------------------------------------------------------------------
+
+
+def _draw_mini_pouf(
+    cr: Any, ax: float, ay: float, u: float, v: float, base_col: str, hi_col: str, sh_col: str, scale: float = 0.58
+) -> None:
+    cx, cy = proj(ax, ay, u, v, 0.0)
+    cr.save()
+    cr.translate(cx, cy)
+    cr.scale(scale, scale)
+    _draw_bean_bag(cr, 0.0, 0.0, 0.0, 0.0, base_col, hi_col, sh_col)
+    cr.restore()
+
+
+def _draw_lounge_bridge(cr: Any) -> None:
+    # Vertical timber boardwalk connecting south tip of TOP (148, 610) to north tip of BOT (148, 710)
+    x_l, x_r = 124.0, 172.0
+    y_t, y_b = 608.0, 716.0
+
+    # Soft shadow beneath bridge spanning the floating gap
+    sh_pts = [(x_l + 6.0, y_t + 14.0), (x_r + 12.0, y_t + 14.0), (x_r + 10.0, y_b + 6.0), (x_l + 4.0, y_b + 6.0)]
+    _fill_poly(cr, sh_pts, (0.02, 0.03, 0.06), 0.24)
+
+    # Dark walnut underside stringer beams (thickness illusion)
+    for bx in (x_l + 2.0, x_r - 7.0):
+        beam = [(bx, y_t), (bx + 5.0, y_t), (bx + 5.0, y_b - 2.0), (bx, y_b - 2.0)]
+        _fill_poly(cr, beam, hex_rgb("#463026"))
+
+    # Sloped upper landing apron flush with TOP deck's south V-edges
+    apron = [(x_l, 598.0), (148.0, 610.0), (x_r, 598.0), (x_r, y_t + 4.0), (x_l, y_t + 4.0)]
+    _fill_poly(cr, apron, hex_rgb("#a87b52"))
+    _stroke_poly(cr, apron, (0.14, 0.09, 0.06), 0.20, 0.65)
+
+    # Individual wooden deck planks
+    plank_n = 9
+    dy_step = (y_b - y_t) / plank_n
+    for i in range(plank_n):
+        py0 = y_t + i * dy_step + 1.0
+        py1 = py0 + dy_step - 2.2
+        col = "#b88a5e" if i % 2 == 0 else "#aa7c52"
+        # Side skirt thickness
+        _fill_poly(cr, [(x_l, py1), (x_r, py1), (x_r, py1 + 4.0), (x_l, py1 + 4.0)], hex_rgb("#5a3e30"))
+        plank = [(x_l, py0), (x_r, py0), (x_r, py1), (x_l, py1)]
+        _fill_poly(cr, plank, hex_rgb(col))
+        _stroke_poly(cr, plank, (0.14, 0.09, 0.06), 0.22, 0.65)
+        # Subtle sun catch-light along top plank lip
+        cr.save()
+        cr.set_line_width(0.8)
+        set_rgb(cr, (1.0, 0.94, 0.82), 0.26)
+        cr.move_to(x_l + 1.5, py0 + 0.6)
+        cr.line_to(x_r - 1.5, py0 + 0.6)
+        cr.stroke()
+        cr.restore()
+
+    # Brass/walnut handrails and corner posts
+    posts = [(x_l + 2.0, 604.0), (x_r - 2.0, 604.0), (x_l + 2.0, y_b - 6.0), (x_r - 2.0, y_b - 6.0)]
+    for side_x in (x_l + 2.0, x_r - 2.0):
+        cr.save()
+        cr.set_line_width(2.0)
+        set_rgba(cr, "#8d684c", 0.95)
+        cr.move_to(side_x, 594.0)
+        cr.line_to(side_x, y_b - 18.0)
+        cr.stroke()
+        cr.set_line_width(1.1)
+        set_rgba(cr, "#e3b87a", 0.72)
+        cr.move_to(side_x, 599.5)
+        cr.line_to(side_x, y_b - 12.5)
+        cr.stroke()
+        cr.restore()
+
+    for px, py in posts:
+        cr.new_path()
+        set_rgba(cr, "#4d3428", 0.98)
+        cr.rectangle(px - 2.3, py - 14.0, 4.6, 15.0)
+        cr.fill()
+        cr.new_path()
+        set_rgba(cr, "#e5bc7a", 0.95)
+        cr.arc(px, py - 14.5, 2.4, 0, math.tau)
+        cr.fill()
+
+
+def _draw_lounge_top_props(cr: Any, sp: dict[str, Any]) -> None:
+    ax, ay = sp["ax"], sp["ay"]
+
+    # Warm terracotta oval café rug in center of upper terrace
+    cu, cv, rx, ry = 60.0, 62.0, 46.0, 23.0
+    _fill_poly(cr, _iso_ellipse_pts(ax, ay, cu + 1.0, cv + 1.0, rx + 2.0, ry + 1.0), (0.06, 0.04, 0.07), 0.18)
+    rug_outer = _iso_ellipse_pts(ax, ay, cu, cv, rx, ry)
+    _fill_poly(cr, rug_outer, hex_rgb("#6f4439"), 0.88)
+    _stroke_poly(cr, rug_outer, hex_rgb("#e5b97d"), 0.65, 1.3)
+
+    # Chalkboard café menu on back-right wall (wall A)
+    _draw_wall_frame_a(cr, ax, ay, 24.0, 56.0, 23.0, 17.0, "#754f38", "#241d1c")
+    for row_i, (z, col, ln) in enumerate(((35.0, "#f9e2af", 32.0), (30.5, "#fab387", 24.0), (26.5, "#a6e3a1", 28.0))):
+        cr.save()
+        cr.set_line_width(1.2)
+        set_rgba(cr, col, 0.82)
+        cr.move_to(*proj(ax, ay, 30.0, 2.5, z))
+        cr.line_to(*proj(ax, ay, 30.0 + ln, 2.5, z))
+        cr.stroke()
+        cr.restore()
+        _ = row_i
+
+    # Floating wooden shelf on wall B with tiny jars
+    _iso_box(cr, ax, ay, 0.0, 24.0, 27.0, 8.0, 44.0, 2.4, "#9d704f", "#835a3e", "#5f3f2c")
+    _iso_cylinder(cr, ax, ay, 4.2, 34.0, 29.4, 2.5, 1.3, 4.5, "#f9e2af", "#e3c888", "#b39a62", steps=10)
+    _iso_cylinder(cr, ax, ay, 4.2, 46.0, 29.4, 2.4, 1.2, 5.2, "#94e2d5", "#76c4b8", "#519188", steps=10)
+    _iso_cylinder(cr, ax, ay, 4.2, 58.0, 29.4, 2.6, 1.3, 3.8, "#f5c2e7", "#d9a3cc", "#ab7a9e", steps=10)
+
+    # Espresso bar counter along wall A (tucked tight v=2..16 behind scout-researcher)
+    _iso_contact_shadow(cr, ax, ay, 14.0, 2.0, 80.0, 16.0, 0.22, 1.8)
+    _iso_box(cr, ax, ay, 14.0, 2.0, 0.0, 80.0, 14.0, 13.0, "#8f6244", "#704932", "#4e3325")
+    # Cream marble countertop lip
+    _iso_box(cr, ax, ay, 13.0, 1.5, 13.0, 82.0, 15.5, 2.2, "#f3eadb", "#ddd0bc", "#b9ab97")
+    # Brushed copper front panel trim
+    cr.save()
+    cr.set_line_width(1.4)
+    set_rgba(cr, "#d99262", 0.72)
+    cr.move_to(*proj(ax, ay, 18.0, 16.1, 6.5))
+    cr.line_to(*proj(ax, ay, 90.0, 16.1, 6.5))
+    cr.stroke()
+    cr.restore()
+
+    # Copper espresso machine (placed right of scout-researcher so both are crystal clear!)
+    _iso_box(cr, ax, ay, 70.0, 4.0, 15.2, 20.0, 10.0, 11.5, "#d89162", "#3b2c2a", "#261d1c")
+    _iso_box(cr, ax, ay, 72.0, 13.8, 17.5, 14.0, 1.8, 2.6, "#c9cfd8", "#9aa3b2", "#757e8c", outline_alpha=0.15)
+    # Tiny glowing brew LED
+    lx, ly = proj(ax, ay, 86.0, 14.2, 23.0)
+    cr.new_path()
+    set_rgba(cr, "#f9e2af", 0.92)
+    cr.arc(lx, ly, 1.2, 0, math.tau)
+    cr.fill()
+    # Two porcelain espresso cups stacked on left side of counter
+    _iso_cylinder(cr, ax, ay, 24.0, 9.0, 15.2, 2.6, 1.3, 3.2, "#6f4e37", "#faf4eb", "#d4ccc2", steps=10)
+    _iso_cylinder(cr, ax, ay, 31.0, 9.0, 15.2, 2.4, 1.2, 3.5, "#f5efe6", "#e8dfd2", "#c7bdb2", steps=10)
+    # Glass pastry stand / golden croissants & pink macaron
+    _iso_cylinder(cr, ax, ay, 46.0, 9.0, 15.2, 5.8, 2.9, 1.4, "#e6c69c", "#caa678", "#9e7e58", steps=14)
+    _iso_cylinder(cr, ax, ay, 44.0, 8.2, 16.6, 2.4, 1.2, 2.0, "#f9e2af", "#e3c57a", "#b89c58", steps=10)
+    _iso_cylinder(cr, ax, ay, 48.2, 9.8, 16.6, 2.2, 1.1, 1.8, "#f5c2e7", "#d9a2ca", "#ab7a9e", steps=10)
+
+    # Cosy sofa along wall B (u=2..18, v=24..72, tucked behind scope-guardian)
+    _iso_contact_shadow(cr, ax, ay, 2.0, 24.0, 18.0, 48.0, 0.22, 1.8)
+    _iso_box(cr, ax, ay, 2.0, 24.0, 0.0, 16.0, 48.0, 8.5, "#b36b58", "#965646", "#6e3d32")
+    _iso_box(cr, ax, ay, 2.0, 24.0, 8.5, 5.5, 48.0, 9.5, "#c27864", "#9e5c4c", "#744136")
+    _iso_box(cr, ax, ay, 2.0, 24.0, 8.5, 16.0, 5.5, 6.0, "#ba705d", "#965646", "#6e3d32")
+    _iso_box(cr, ax, ay, 2.0, 66.5, 8.5, 16.0, 5.5, 6.0, "#ba705d", "#965646", "#6e3d32")
+    # Accent cushions
+    _iso_box(cr, ax, ay, 8.0, 32.0, 8.5, 4.5, 9.0, 6.5, "#f9e2af", "#dfc485", "#b3995e")
+    _iso_box(cr, ax, ay, 8.0, 54.0, 8.5, 4.5, 8.5, 6.2, "#f5e6d3", "#d8c7b3", "#b09e8a")
+
+    # Small round café table between memory-scribe & systems-architect (uv=86,82 -> screen 152,578)
+    _iso_contact_shadow(cr, ax, ay, 76.0, 72.0, 20.0, 20.0, 0.20, 1.2)
+    _iso_cylinder(cr, ax, ay, 86.0, 82.0, 0.0, 2.8, 1.4, 7.5, "#5c4033", "#4a3328", "#36241d", steps=10)
+    _iso_cylinder(cr, ax, ay, 86.0, 82.0, 7.5, 10.5, 5.2, 2.2, "#d8b088", "#ba9068", "#8f6948", steps=16)
+    _iso_cylinder(cr, ax, ay, 83.0, 80.5, 9.7, 1.9, 1.0, 2.4, "#6f4e37", "#faf4eb", "#d4ccc2", steps=10)
+    _iso_cylinder(cr, ax, ay, 89.2, 83.5, 9.7, 2.0, 1.0, 2.2, "#6f4e37", "#f5c2e7", "#cc95be", steps=10)
+
+    # Framing potted plants (small scale so they stay architectural and clear)
+    _draw_plant(cr, ax, ay, 104.0, 15.0, 0.62, kind="monstera")
+    _draw_plant(cr, ax, ay, 14.0, 100.0, 0.54, kind="snake")
+    # Small plum pouf tucked in the open front-right pocket beside the café table
+    _draw_mini_pouf(cr, ax, ay, 100.0, 74.0, "#9168bf", "#ad85db", "#6a4791", scale=0.44)
+
+
+def _draw_lounge_bot_props(cr: Any, sp: dict[str, Any]) -> None:
+    ax, ay = sp["ax"], sp["ay"]
+
+    # Warm circular woven gathering rug under the 8 agents
+    cu, cv, rx, ry = 58.0, 58.0, 52.0, 26.0
+    _fill_poly(cr, _iso_ellipse_pts(ax, ay, cu + 1.0, cv + 1.0, rx + 2.0, ry + 1.0), (0.06, 0.04, 0.07), 0.18)
+    outer = _iso_ellipse_pts(ax, ay, cu, cv, rx, ry)
+    _fill_poly(cr, outer, hex_rgb("#543b49"), 0.88)
+    _stroke_poly(cr, outer, hex_rgb("#fab387"), 0.65, 1.4)
+    inner = _iso_ellipse_pts(ax, ay, cu, cv, rx - 8.0, ry - 4.0)
+    _stroke_poly(cr, inner, hex_rgb("#f9e2af"), 0.35, 0.9)
+
+    # 2 cosy low-poly poufs tucked symmetrically in the open wedge behind dev-ui / context-optimizer
+    _draw_mini_pouf(cr, ax, ay, 18.0, 40.0, "#4f9d78", "#65b58f", "#387558", scale=0.42)
+    _draw_mini_pouf(cr, ax, ay, 40.0, 18.0, "#4d78b8", "#6593d4", "#36588c", scale=0.42)
+
+    # Central low round wooden coffee table at uv=(58, 58) -> screen (148, 768)
+    _iso_contact_shadow(cr, ax, ay, 42.0, 42.0, 32.0, 32.0, 0.24, 1.6)
+    _iso_cylinder(cr, ax, ay, 58.0, 58.0, 0.0, 4.2, 2.1, 7.5, "#5c4033", "#4a3328", "#36241d", steps=12)
+    _iso_cylinder(cr, ax, ay, 58.0, 58.0, 7.5, 16.5, 8.2, 2.6, "#dab28a", "#bc926a", "#8f6948", steps=20)
+    # French press carafe, 2 mugs & golden pastry plate
+    _iso_cylinder(cr, ax, ay, 56.0, 55.0, 10.1, 2.8, 1.4, 5.6, "#d99262", "#4e3428", "#2d1f1b", steps=10)
+    _iso_cylinder(cr, ax, ay, 63.0, 60.0, 10.1, 2.0, 1.0, 2.5, "#6f4e37", "#faf4eb", "#d4ccc2", steps=10)
+    _iso_cylinder(cr, ax, ay, 52.0, 61.5, 10.1, 2.0, 1.0, 2.3, "#6f4e37", "#f9e2af", "#d6bd7a", steps=10)
+    _iso_cylinder(cr, ax, ay, 61.0, 53.5, 10.1, 3.2, 1.6, 1.0, "#f5c2e7", "#e0c482", "#b89f63", steps=12)
+
+    # Outer framing mini plants on the open left & right diamond tips (clear of all standing feet!)
+    _draw_plant(cr, ax, ay, 10.0, 106.0, 0.42, kind="snake")
+    _draw_plant(cr, ax, ay, 106.0, 10.0, 0.44, kind="monstera")
+
+
+def draw_iso_lounge_static(cr: Any) -> None:
+    """Draw the static architecture, bridge, furniture, and plants of the coffee break lounge."""
+    # Upper deck slab, floor, cutaway walls & café bar props
+    _draw_slab_and_shadow(cr, LOUNGE_DECK_TOP)
+    _draw_floor(cr, LOUNGE_DECK_TOP)
+    _draw_walls(cr, "lounge_top", LOUNGE_DECK_TOP)
+    _draw_lounge_top_props(cr, LOUNGE_DECK_TOP)
+
+    # Connecting wooden boardwalk bridge
+    _draw_lounge_bridge(cr)
+
+    # Lower open deck slab, terrace floor, rug, poufs, central table & plants
+    _draw_slab_and_shadow(cr, LOUNGE_DECK_BOT)
+    _draw_floor(cr, LOUNGE_DECK_BOT)
+    _draw_lounge_bot_props(cr, LOUNGE_DECK_BOT)
+
+
+def draw_iso_lounge_fx(cr: Any, t: float, active: bool) -> None:
+    """Draw animated warm amber string lights, glow pools & espresso steam (pure OPERATOR_OVER)."""
+    import cairo
+
+    cr.save()
+    cr.set_operator(cairo.OPERATOR_OVER)
+
+    # 1. Subtle warm ambient glow on both terraces
+    glow_alpha = 0.14 if active else 0.04
+    for cx, cy, rx, ry in ((148.0, 550.0, 108.0, 58.0), (148.0, 768.0, 110.0, 56.0)):
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(1.0, ry / rx)
+        rg = cairo.RadialGradient(0.0, 0.0, 10.0, 0.0, 0.0, rx)
+        rg.add_color_stop_rgba(0.0, *hex_rgb("#fab387"), glow_alpha)
+        rg.add_color_stop_rgba(0.65, *hex_rgb("#f9e2af"), glow_alpha * 0.45)
+        rg.add_color_stop_rgba(1.0, *hex_rgb("#f9e2af"), 0.0)
+        cr.set_source(rg)
+        cr.arc(0.0, 0.0, rx, 0.0, math.tau)
+        cr.fill()
+        cr.restore()
+
+    # 2. Delicate amber festoon string lights along the top deck cutaway walls & bridge span
+    strands = [
+        ((32.0, 506.0), (88.0, 482.0), (148.0, 450.0), 5),
+        ((148.0, 450.0), (208.0, 482.0), (264.0, 506.0), 5),
+        ((126.0, 594.0), (148.0, 616.0), (170.0, 594.0), 4),
+    ]
+    for bi, (p0, p1, p2, count) in enumerate(strands):
+        cr.save()
+        cr.set_line_width(0.95)
+        set_rgba(cr, "#46372f", 0.72 if active else 0.42)
+        cr.move_to(p0[0], p0[1])
+        cr.curve_to(
+            p0[0] + (p1[0] - p0[0]) * 0.65, p1[1] + 5.0,
+            p2[0] + (p1[0] - p2[0]) * 0.65, p1[1] + 5.0,
+            p2[0], p2[1],
+        )
+        cr.stroke()
+        cr.restore()
+
+        for i in range(1, count):
+            u = i / float(count)
+            iu = 1.0 - u
+            bx = iu * iu * p0[0] + 2.0 * iu * u * p1[0] + u * u * p2[0]
+            by = iu * iu * p0[1] + 2.0 * iu * u * (p1[1] + 4.5) + u * u * p2[1]
+            twinkle = 0.76 + 0.24 * math.sin(t * 2.4 + bi * 1.9 + i * 1.3)
+            if active:
+                bg = cairo.RadialGradient(bx, by, 0.5, bx, by, 9.5)
+                bg.add_color_stop_rgba(0.0, *hex_rgb("#fff1c2"), 0.48 * twinkle)
+                bg.add_color_stop_rgba(0.5, *hex_rgb("#fab387"), 0.16 * twinkle)
+                bg.add_color_stop_rgba(1.0, *hex_rgb("#fab387"), 0.0)
+                cr.set_source(bg)
+                cr.arc(bx, by, 9.5, 0.0, math.tau)
+                cr.fill()
+                cr.new_path()
+                set_rgba(cr, "#fff2c6", 0.92 * twinkle)
+                cr.arc(bx, by, 2.2, 0.0, math.tau)
+                cr.fill()
+            else:
+                cr.new_path()
+                set_rgba(cr, "#9c8266", 0.55)
+                cr.arc(bx, by, 1.8, 0.0, math.tau)
+                cr.fill()
+
+    # 3. Warm rising steam wisps from espresso machine & center carafe
+    steam_spots = [
+        (221.0, 513.0, 0.95),  # copper espresso machine (right of scout-researcher)
+        (146.0, 750.0, 0.85),  # bottom terrace French press
+    ]
+    if active:
+        steam_spots.append((152.0, 567.0, 0.65))  # top terrace bistro table
+    for idx_s, (sx, sy, amp) in enumerate(steam_spots):
+        sway = math.sin(t * 2.2 + idx_s * 1.7) * 2.8 * amp
+        lift = (t * 4.5 + idx_s * 1.8) % 4.5
+        alpha = (0.42 if active else 0.20) * (1.0 - lift / 9.0)
+        cr.save()
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_width(1.1)
+        set_rgba(cr, "#fff5e6", alpha)
+        cr.move_to(sx, sy)
+        cr.curve_to(
+            sx + sway, sy - 4.0 - lift * 0.3,
+            sx - sway, sy - 8.0 - lift * 0.5,
+            sx + sway * 0.4, sy - 11.5 - lift * 0.7,
+        )
+        cr.stroke()
+        cr.restore()
+
+    cr.restore()
+
+
+# ---------------------------------------------------------------------------
 # Stylized low-poly isometric agent (chair + faceted character + desk + screen)
 # ---------------------------------------------------------------------------
 
 
-def draw_iso_agent_body(
+def draw_iso_character(
     cr: Any,
     agent: dict[str, Any],
-    status: str,
+    cx: float,
+    cy: float,
     t: float,
     phase: float,
-    hovered: bool,
-    room_accent: str,
+    scale: float = 1.0,
+    active: bool = False,
+    hovered: bool = False,
+    holding_cup: bool = False,
+    status: str | None = None,
 ) -> None:
-    """Draw chair, faceted isometric character, hands, low desk, monitor & mug."""
-    dx, dy = agent_anchor(agent["id"])
+    """Draw faceted isometric character centered on anchor (cx, cy), optionally holding a coffee cup."""
     color = agent["color"]
     skin = agent["skin"]
     hair = agent["hair"]
     acc = agent.get("accessory")
-    active = status in ("working", "thinking", "reviewing")
-    bob = math.sin(t * (4.8 if status == "working" else 1.7) + phase) * (1.7 if active else 0.7)
+    eff_status = status if status is not None else ("working" if active else "idle")
+    eff_active = active or eff_status in ("working", "thinking", "reviewing")
+    bob = (
+        math.sin(t * 1.85 + phase) * 0.9
+        if holding_cup
+        else math.sin(t * (4.8 if eff_status == "working" else 1.7) + phase) * (1.7 if eff_active else 0.7)
+    )
 
-    # 1. Floor contact shadow under chair & desk cluster
     cr.save()
-    cr.translate(dx, dy + 6.0)
-    cr.scale(1.0, 0.48)
-    cr.new_path()
-    cr.arc(0, 0, 34.0, 0, math.tau)
-    set_rgb(cr, (0.04, 0.05, 0.09), 0.28)
-    cr.fill()
-    cr.restore()
+    cr.translate(cx, cy)
+    if scale != 1.0:
+        cr.scale(scale, scale)
 
-    # 2. Ergonomic swivel chair (5-star base + gas stem + seat + backrest)
-    cr.save()
-    cr.set_line_width(2.2)
-    cr.set_line_cap(1)  # ROUND
-    set_rgba(cr, "#2c3040", 0.95)
-    for ang in (0.4, 1.6, 2.8, 4.1, 5.3):
-        cr.move_to(dx, dy + 2.0)
-        cr.line_to(dx + math.cos(ang) * 14.0, dy + 2.0 + math.sin(ang) * 6.5)
-    cr.stroke()
-    cr.restore()
-    cr.new_path()
-    set_rgba(cr, "#43485c", 0.95)
-    cr.rectangle(dx - 2.0, dy - 12.0, 4.0, 14.0)
-    cr.fill()
+    # Standing contact shadow & stylized legs when in lounge mode
+    if holding_cup:
+        cr.save()
+        cr.translate(0.0, 2.5)
+        cr.scale(1.0, 0.45)
+        cr.new_path()
+        cr.arc(0.0, 0.0, 15.0, 0.0, math.tau)
+        set_rgb(cr, (0.04, 0.05, 0.09), 0.30)
+        cr.fill()
+        cr.restore()
+        if hovered:
+            cr.save()
+            cr.translate(0.0, 2.5)
+            cr.scale(1.0, 0.45)
+            cr.new_path()
+            cr.arc(0.0, 0.0, 17.5, 0.0, math.tau)
+            set_rgba(cr, color, 0.78)
+            cr.set_line_width(2.4)
+            cr.stroke()
+            cr.restore()
+        # Legs & shoes
+        _fill_poly(cr, [(-9.5, -13.0), (-2.0, -13.0), (-2.2, 1.0), (-9.2, 1.0)], hex_rgb("#2e3447"))
+        _fill_poly(cr, [(2.0, -13.0), (9.5, -13.0), (9.2, 1.0), (2.2, 1.0)], hex_rgb("#252a3a"))
+        _rounded_rect_path(cr, -10.8, 0.0, 9.2, 4.0, 2.0)
+        _rounded_rect_path(cr, 1.6, 0.0, 9.2, 4.0, 2.0)
+        set_rgba(cr, "#1b1e29", 0.96)
+        cr.fill()
 
-    # Chair backrest (colored accent shell behind agent)
-    back_pts = [
-        (dx - 16.0, dy - 42.0 + bob * 0.2),
-        (dx + 16.0, dy - 42.0 + bob * 0.2),
-        (dx + 14.0, dy - 14.0),
-        (dx - 14.0, dy - 14.0),
-    ]
-    _fill_poly(cr, back_pts, shade_rgb(color, 0.56, cool=0.18))
-    _stroke_poly(cr, back_pts, hex_rgb(color), 0.58 if hovered else 0.35, 1.1)
-
-    # Chair seat cushion
-    seat_pts = [(dx - 14.0, dy - 15.0), (dx + 14.0, dy - 15.0), (dx + 12.0, dy - 9.0), (dx - 12.0, dy - 9.0)]
-    _fill_poly(cr, seat_pts, shade_rgb(color, 0.44, cool=0.22))
-
-    # 3. Stylized faceted character
-    ty = dy - 33.0 + bob * 0.55
+    ty = -33.0 + bob * 0.55
     # Torso 3-face faceted block (front-lit left, shaded right, bright shoulder collar)
-    torso_l = [(dx - 14.0, ty + 2.0), (dx, ty + 5.0), (dx - 1.0, ty + 22.0), (dx - 13.0, ty + 20.0)]
-    torso_r = [(dx, ty + 5.0), (dx + 14.0, ty + 2.0), (dx + 13.0, ty + 20.0), (dx - 1.0, ty + 22.0)]
-    collar_top = [(dx - 12.0, ty - 1.0), (dx + 12.0, ty - 1.0), (dx + 14.0, ty + 2.0), (dx, ty + 5.0), (dx - 14.0, ty + 2.0)]
+    torso_l = [(-14.0, ty + 2.0), (0.0, ty + 5.0), (-1.0, ty + 22.0), (-13.0, ty + 20.0)]
+    torso_r = [(0.0, ty + 5.0), (14.0, ty + 2.0), (13.0, ty + 20.0), (-1.0, ty + 22.0)]
+    collar_top = [(-12.0, ty - 1.0), (12.0, ty - 1.0), (14.0, ty + 2.0), (0.0, ty + 5.0), (-14.0, ty + 2.0)]
     _fill_poly(cr, torso_l, hex_rgb(color))
     _fill_poly(cr, torso_r, shade_rgb(color, 0.78, cool=0.16))
     _fill_poly(cr, collar_top, shade_rgb(color, 1.12, cool=-0.06))
     # Shirt V-neck hint
-    shirt = [(dx - 4.5, ty + 1.0), (dx + 4.5, ty + 1.0), (dx, ty + 9.0)]
+    shirt = [(-4.5, ty + 1.0), (4.5, ty + 1.0), (0.0, ty + 9.0)]
     _fill_poly(cr, shirt, hex_rgb("#f5f0e8"), 0.92)
     if acc == "tie":
-        tie = [(dx, ty + 3.0), (dx - 2.6, ty + 12.0), (dx, ty + 16.5), (dx + 2.6, ty + 12.0)]
+        tie = [(0.0, ty + 3.0), (-2.6, ty + 12.0), (0.0, ty + 16.5), (2.6, ty + 12.0)]
         _fill_poly(cr, tie, hex_rgb("#1e2030"), 0.92)
 
     # Neck
     cr.new_path()
     set_rgb(cr, shade_rgb(skin, 0.88))
-    cr.rectangle(dx - 3.2, ty - 5.5, 6.4, 7.0)
+    cr.rectangle(-3.2, ty - 5.5, 6.4, 7.0)
     cr.fill()
 
     # Head (warm round + subtle right side shadow facet)
     hy = ty - 15.0 + bob * 0.45
     cr.new_path()
     set_rgba(cr, skin, 1.0)
-    cr.arc(dx, hy, 12.6, 0, math.tau)
+    cr.arc(0.0, hy, 12.6, 0, math.tau)
     cr.fill()
     # Gentle cheek-side shade arc
     cr.save()
     cr.new_path()
-    cr.arc(dx, hy, 12.6, -math.pi * 0.35, math.pi * 0.48)
+    cr.arc(0.0, hy, 12.6, -math.pi * 0.35, math.pi * 0.48)
     cr.close_path()
     set_rgb(cr, (0.28, 0.14, 0.10), 0.10)
     cr.fill()
@@ -1850,29 +2216,29 @@ def draw_iso_agent_body(
 
     # Faceted stylized hair cap
     hair_pts = [
-        (dx - 13.0, hy - 1.5),
-        (dx - 12.0, hy - 10.5),
-        (dx - 3.0, hy - 14.5),
-        (dx + 8.0, hy - 12.5),
-        (dx + 13.2, hy - 4.0),
-        (dx + 12.2, hy - 0.5),
-        (dx + 5.5, hy - 6.8),
-        (dx - 4.0, hy - 6.2),
-        (dx - 11.2, hy + 0.5),
+        (-13.0, hy - 1.5),
+        (-12.0, hy - 10.5),
+        (-3.0, hy - 14.5),
+        (8.0, hy - 12.5),
+        (13.2, hy - 4.0),
+        (12.2, hy - 0.5),
+        (5.5, hy - 6.8),
+        (-4.0, hy - 6.2),
+        (-11.2, hy + 0.5),
     ]
     _fill_poly(cr, hair_pts, hex_rgb(hair))
     _stroke_poly(cr, hair_pts, (1.0, 0.96, 0.88), 0.14, 0.7)
 
     # Blush & tiny smile
-    set_rgba(cr, "#e88496", 0.28)
+    set_rgba(cr, "#e88496", 0.32 if holding_cup else 0.28)
     for ox in (-6.8, 6.8):
         cr.new_path()
-        cr.arc(dx + ox, hy + 4.2, 2.0, 0, math.tau)
+        cr.arc(ox, hy + 4.2, 2.0, 0, math.tau)
         cr.fill()
     cr.new_path()
     cr.set_line_width(1.1)
     set_rgba(cr, "#5c3b31", 0.72)
-    cr.arc(dx, hy + 4.0, 2.8, 0.2 * math.pi, 0.8 * math.pi)
+    cr.arc(0.0, hy + 4.0, 3.0 if holding_cup else 2.8, 0.18 * math.pi, 0.82 * math.pi)
     cr.stroke()
 
     # Blinking eyes
@@ -1881,15 +2247,15 @@ def draw_iso_agent_body(
     if blink:
         cr.new_path()
         cr.set_line_width(1.5)
-        cr.move_to(dx - 6.0, hy + 1.2)
-        cr.line_to(dx - 2.4, hy + 1.2)
-        cr.move_to(dx + 2.4, hy + 1.2)
-        cr.line_to(dx + 6.0, hy + 1.2)
+        cr.move_to(-6.0, hy + 1.2)
+        cr.line_to(-2.4, hy + 1.2)
+        cr.move_to(2.4, hy + 1.2)
+        cr.line_to(6.0, hy + 1.2)
         cr.stroke()
     else:
         for ox in (-4.2, 4.2):
             cr.new_path()
-            cr.arc(dx + ox, hy + 1.2, 1.75, 0, math.tau)
+            cr.arc(ox, hy + 1.2, 1.75, 0, math.tau)
             cr.fill()
 
     # Accessories
@@ -1898,42 +2264,151 @@ def draw_iso_agent_body(
         cr.set_line_width(1.25)
         for ox in (-4.4, 4.4):
             cr.new_path()
-            cr.arc(dx + ox, hy + 1.2, 3.6, 0, math.tau)
+            cr.arc(ox, hy + 1.2, 3.6, 0, math.tau)
             cr.stroke()
         cr.new_path()
-        cr.move_to(dx - 0.9, hy + 1.2)
-        cr.line_to(dx + 0.9, hy + 1.2)
+        cr.move_to(-0.9, hy + 1.2)
+        cr.line_to(0.9, hy + 1.2)
         cr.stroke()
     elif acc == "headphones":
         cr.set_line_width(2.6)
         set_rgba(cr, "#151824", 0.95)
         cr.new_path()
-        cr.arc(dx, hy - 0.8, 13.8, math.pi * 1.05, math.pi * 1.95)
+        cr.arc(0.0, hy - 0.8, 13.8, math.pi * 1.05, math.pi * 1.95)
         cr.stroke()
-        _rounded_rect_path(cr, dx - 16.0, hy - 4.0, 4.8, 9.2, 2.2)
-        _rounded_rect_path(cr, dx + 11.2, hy - 4.0, 4.8, 9.2, 2.2)
+        _rounded_rect_path(cr, -16.0, hy - 4.0, 4.8, 9.2, 2.2)
+        _rounded_rect_path(cr, 11.2, hy - 4.0, 4.8, 9.2, 2.2)
         set_rgba(cr, color, 0.96)
         cr.fill()
     elif acc == "cap":
-        _rounded_rect_path(cr, dx - 12.5, hy - 14.0, 25.0, 7.2, 3.6)
+        _rounded_rect_path(cr, -12.5, hy - 14.0, 25.0, 7.2, 3.6)
         set_rgba(cr, color, 0.96)
         cr.fill()
-        # Cap visor slightly angled
-        visor = [(dx - 2.0, hy - 8.2), (dx + 16.0, hy - 6.8), (dx + 11.0, hy - 4.2), (dx - 3.0, hy - 6.2)]
+        visor = [(-2.0, hy - 8.2), (16.0, hy - 6.8), (11.0, hy - 4.2), (-3.0, hy - 6.2)]
         _fill_poly(cr, visor, shade_rgb(color, 0.78, cool=0.12))
     elif acc == "beanie":
         cr.new_path()
-        cr.arc(dx, hy - 5.8, 12.4, math.pi, math.tau)
+        cr.arc(0.0, hy - 5.8, 12.4, math.pi, math.tau)
         set_rgba(cr, color, 0.95)
         cr.fill()
         cr.new_path()
-        cr.arc(dx, hy - 18.8, 3.6, 0, math.tau)
+        cr.arc(0.0, hy - 18.8, 3.6, 0, math.tau)
         set_rgba(cr, "#faf2ec", 0.95)
         cr.fill()
     elif acc == "crown_pin":
-        crown = [(dx - 5.5, hy - 12.8), (dx - 3.2, hy - 19.8), (dx, hy - 15.2), (dx + 3.2, hy - 19.8), (dx + 5.5, hy - 12.8)]
+        crown = [(-5.5, hy - 12.8), (-3.2, hy - 19.8), (0.0, hy - 15.2), (3.2, hy - 19.8), (5.5, hy - 12.8)]
         _fill_poly(cr, crown, hex_rgb("#f9e2af"))
         _stroke_poly(cr, crown, hex_rgb("#c79b42"), 0.85, 0.9)
+
+    # Coffee cup held in right hand when on coffee break
+    if holding_cup:
+        sip = math.sin(t * 1.4 + phase) * 1.5
+        cup_x = 12.5
+        cup_y = ty + 10.5 + sip
+        # Relaxed left hand
+        cr.new_path()
+        set_rgba(cr, skin, 0.95)
+        cr.arc(-13.2, ty + 17.5, 3.2, 0.0, math.tau)
+        cr.fill()
+        # Steaming porcelain mug
+        _rounded_rect_path(cr, cup_x - 3.6, cup_y - 3.2, 7.2, 7.8, 1.5)
+        set_rgba(cr, "#faf3e8", 0.98)
+        cr.fill()
+        cr.save()
+        cr.set_line_width(1.2)
+        set_rgba(cr, "#faf3e8", 0.95)
+        cr.new_path()
+        cr.arc(cup_x + 3.6, cup_y + 0.5, 2.2, -math.pi * 0.5, math.pi * 0.5)
+        cr.stroke()
+        cr.restore()
+        # Coffee surface rim
+        cr.new_path()
+        set_rgba(cr, "#6f4e37", 0.98)
+        cr.arc(cup_x, cup_y - 2.6, 2.4, 0.0, math.tau)
+        cr.fill()
+        # Holding hand
+        cr.new_path()
+        set_rgba(cr, skin, 0.98)
+        cr.arc(cup_x - 1.2, cup_y + 2.0, 3.0, 0.0, math.tau)
+        cr.fill()
+        # Subtle animated steam curl
+        st_off = math.sin(t * 2.8 + phase) * 1.6
+        cr.save()
+        cr.set_line_width(1.2)
+        cr.set_line_cap(1)  # ROUND
+        set_rgba(cr, "#fff5e6", 0.55)
+        cr.move_to(cup_x, cup_y - 5.0)
+        cr.curve_to(cup_x + st_off, cup_y - 9.5, cup_x - st_off, cup_y - 13.0, cup_x, cup_y - 16.5)
+        cr.stroke()
+        cr.restore()
+
+    cr.restore()
+
+
+def draw_iso_desk_chair(
+    cr: Any,
+    agent: dict[str, Any],
+    status: str,
+    t: float,
+    phase: float,
+    hovered: bool,
+    room_accent: str,
+    occupied: bool = True,
+    _part: str = "all",
+) -> None:
+    """Draw the ergonomic swivel chair and low desk (empty/dark when occupied=False)."""
+    dx, dy = agent_anchor(agent["id"])
+    color = agent["color"]
+    skin = agent["skin"]
+    active = occupied and status in ("working", "thinking", "reviewing")
+    bob = (
+        math.sin(t * (4.8 if status == "working" else 1.7) + phase) * (1.7 if active else 0.7)
+        if occupied
+        else 0.0
+    )
+
+    if _part in ("all", "chair"):
+        # 1. Floor contact shadow under chair & desk cluster
+        cr.save()
+        cr.translate(dx, dy + 6.0)
+        cr.scale(1.0, 0.48)
+        cr.new_path()
+        cr.arc(0, 0, 34.0, 0, math.tau)
+        set_rgb(cr, (0.04, 0.05, 0.09), 0.28)
+        cr.fill()
+        cr.restore()
+
+        # 2. Ergonomic swivel chair (5-star base + gas stem + seat + backrest)
+        cr.save()
+        cr.set_line_width(2.2)
+        cr.set_line_cap(1)  # ROUND
+        set_rgba(cr, "#2c3040", 0.95)
+        for ang in (0.4, 1.6, 2.8, 4.1, 5.3):
+            cr.move_to(dx, dy + 2.0)
+            cr.line_to(dx + math.cos(ang) * 14.0, dy + 2.0 + math.sin(ang) * 6.5)
+        cr.stroke()
+        cr.restore()
+        cr.new_path()
+        set_rgba(cr, "#43485c", 0.95)
+        cr.rectangle(dx - 2.0, dy - 12.0, 4.0, 14.0)
+        cr.fill()
+
+        # Chair backrest (colored accent shell behind agent)
+        back_pts = [
+            (dx - 16.0, dy - 42.0 + bob * 0.2),
+            (dx + 16.0, dy - 42.0 + bob * 0.2),
+            (dx + 14.0, dy - 14.0),
+            (dx - 14.0, dy - 14.0),
+        ]
+        _fill_poly(cr, back_pts, shade_rgb(color, 0.56 if occupied else 0.44, cool=0.18))
+        _stroke_poly(cr, back_pts, hex_rgb(color), 0.58 if hovered else (0.35 if occupied else 0.24), 1.1)
+
+        # Chair seat cushion
+        seat_pts = [(dx - 14.0, dy - 15.0), (dx + 14.0, dy - 15.0), (dx + 12.0, dy - 9.0), (dx - 12.0, dy - 9.0)]
+        _fill_poly(cr, seat_pts, shade_rgb(color, 0.44 if occupied else 0.36, cool=0.22))
+
+    if _part not in ("all", "desk"):
+        return
 
     # 4. Low sleek front isometric desk (positioned LOW so torso, face & accessories pop clearly!)
     top_y = dy - 1.5
@@ -1974,7 +2449,7 @@ def draw_iso_agent_body(
     cr.fill()
 
     # Sleek off-center low monitor (never obscures face!) angled slightly toward agent
-    scr_col = "#f38ba8" if status == "reviewing" else (color if active else "#3d465e")
+    scr_col = "#f38ba8" if (occupied and status == "reviewing") else (color if active else "#3d465e")
     mx0 = dx - 32.0
     my0 = top_y - 4.0
     # Stand
@@ -1994,7 +2469,7 @@ def draw_iso_agent_body(
         cr.save()
         cr.set_line_width(1.05)
         set_rgb(cr, (1.0, 1.0, 1.0), 0.72)
-        for li, (ll, ly_off) in enumerate(((12.0, -5.8), (14.5, -2.5), (9.5, 0.8))):
+        for _li, (ll, ly_off) in enumerate(((12.0, -5.8), (14.5, -2.5), (9.5, 0.8))):
             cr.move_to(mx0 + 4.0, my0 + ly_off)
             cr.line_to(mx0 + 4.0 + ll, my0 + ly_off - 0.15 * ll)
         cr.stroke()
@@ -2005,7 +2480,10 @@ def draw_iso_agent_body(
         cr.arc(mx0 + 12.0, top_y + 2.0, 12.0, 0, math.tau)
         cr.fill()
 
-    # Second mini laptop/mug on right corner of desk
+    if not occupied:
+        return
+
+    # Second mini laptop/mug on right corner of desk (taken to the lounge during coffee break!)
     cr.new_path()
     set_rgba(cr, "#f5eee6", 0.96)
     cr.arc(dx + 31.0, top_y + 3.5, 4.2, 0, math.tau)
@@ -2038,6 +2516,25 @@ def draw_iso_agent_body(
             cr.new_path()
             cr.arc(dx + ox, top_y + 2.0, 3.0, 0, math.tau)
             cr.fill()
+
+
+def draw_iso_agent_body(
+    cr: Any,
+    agent: dict[str, Any],
+    status: str,
+    t: float,
+    phase: float,
+    hovered: bool,
+    room_accent: str,
+) -> None:
+    """Draw chair, faceted isometric character, hands, low desk, monitor & mug."""
+    dx, dy = agent_anchor(agent["id"])
+    active = status in ("working", "thinking", "reviewing")
+    draw_iso_desk_chair(cr, agent, status, t, phase, hovered, room_accent, occupied=True, _part="chair")
+    draw_iso_character(
+        cr, agent, dx, dy, t, phase, scale=1.0, active=active, hovered=hovered, holding_cup=False, status=status
+    )
+    draw_iso_desk_chair(cr, agent, status, t, phase, hovered, room_accent, occupied=True, _part="desk")
 
 
 # ---------------------------------------------------------------------------
@@ -2159,4 +2656,67 @@ def verify_layout(roster: dict[str, Any] | None = None) -> list[str]:
                 if not (math.isfinite(px) and math.isfinite(py)):
                     issues.append(f"non-finite coord in link {link['from']} -> {link['to']}")
                     break
+
+    # 4. Validate coffee break lounge decks, badge, dirty rect & 14 agent spots
+    def _deck_bbox(sp: dict[str, Any]) -> tuple[int, int, int, int]:
+        ax, ay, U, V, H, T, D = sp["ax"], sp["ay"], sp["U"], sp["V"], sp["H"], sp["T"], sp["D"]
+        return (int(ax - V - T), int(ay - T - H), int(ax + U + T), int(ay + 0.5 * (U + V) + D))
+
+    lx, ly, lw, lh = LOUNGE_DIRTY_RECT
+    l_dirty = (lx, ly, lx + lw, ly + lh)
+    l_top_box = _deck_bbox(LOUNGE_DECK_TOP)
+    l_bot_box = _deck_bbox(LOUNGE_DECK_BOT)
+    l_top_poly = _deck_floor_poly(LOUNGE_DECK_TOP)
+    l_bot_poly = _deck_floor_poly(LOUNGE_DECK_BOT)
+
+    for name, box in (
+        ("LOUNGE_DECK_TOP", l_top_box),
+        ("LOUNGE_DECK_BOT", l_bot_box),
+        ("LOUNGE_BADGE_RECT", LOUNGE_BADGE_RECT),
+        ("LOUNGE_DIRTY_RECT", l_dirty),
+    ):
+        x1, y1, x2, y2 = box
+        if x1 < 10 or x2 > cw - 10 or y1 < 70 or y2 > ch - 36 or x2 <= x1 or y2 <= y1:
+            issues.append(f"lounge element out of bounds: {name} {box}")
+        b_poly = [(float(x1), float(y1)), (float(x2), float(y1)), (float(x2), float(y2)), (float(x1), float(y2))]
+        for rid, fpoly in room_polys.items():
+            if _polys_overlap(b_poly, fpoly):
+                issues.append(f"{name} overlaps room floor {rid}")
+        for rid, rb in room_bboxes.items():
+            if _rects_overlap(box, (int(rb[0]), int(rb[1]), int(rb[2]), int(rb[3]))):
+                issues.append(f"{name} overlaps room bbox {rid}")
+        for con_rid, crect in CONSOLE_RECTS.items():
+            if _rects_overlap(box, crect):
+                issues.append(f"{name} overlaps console {con_rid}")
+        for badge_rid, brect in ROOM_BADGES.items():
+            if _rects_overlap(box, brect):
+                issues.append(f"{name} overlaps badge {badge_rid}")
+        if _rects_overlap(box, VERDICT_LEGEND_RECT):
+            issues.append(f"{name} overlaps VERDICT_LEGEND_RECT")
+
+    if _polys_overlap(l_top_poly, l_bot_poly) or _rects_overlap(l_top_box, l_bot_box):
+        issues.append("lounge decks overlap each other")
+    if _rects_overlap(LOUNGE_BADGE_RECT, l_top_box) or _rects_overlap(LOUNGE_BADGE_RECT, l_bot_box):
+        issues.append("LOUNGE_BADGE_RECT overlaps lounge deck")
+
+    expected_ids = {a["id"] for a in roster.get("agents", [])} if roster is not None else set(AGENT_ISO_POS.keys())
+    if set(LOUNGE_AGENT_POS.keys()) != expected_ids:
+        issues.append(f"lounge agent mismatch: {expected_ids ^ set(LOUNGE_AGENT_POS.keys())}")
+    if len(LOUNGE_AGENT_POS) != 14:
+        issues.append(f"expected 14 lounge agents, got {len(LOUNGE_AGENT_POS)}")
+
+    l_items = list(LOUNGE_AGENT_POS.items())
+    for aid, (ax_p, ay_p) in l_items:
+        in_top = _point_in_deck_iso(LOUNGE_DECK_TOP, ax_p, ay_p, margin=8.0)
+        in_bot = _point_in_deck_iso(LOUNGE_DECK_BOT, ax_p, ay_p, margin=8.0)
+        if not (in_top or in_bot):
+            issues.append(f"lounge agent {aid} outside decks: ({ax_p}, {ay_p})")
+    for i in range(len(l_items)):
+        for j in range(i + 1, len(l_items)):
+            a_id, (ax1, ay1) = l_items[i]
+            b_id, (ax2, ay2) = l_items[j]
+            dist = math.hypot(ax1 - ax2, ay1 - ay2)
+            if dist < 32.5:
+                issues.append(f"lounge agents too close: {a_id} vs {b_id} ({dist:.1f}px)")
+
     return issues
