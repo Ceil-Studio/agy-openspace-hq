@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -522,6 +522,7 @@ class ControlPanel:
         selected_agent: str | None = None,
         initial_conv_id: str | None = None,
         initial_prompt: str | None = None,
+        on_quit: Callable[[], Any] | None = None,
     ) -> None:
         self.roster = load_roster()
         self.agents_by_id = {a["id"]: a for a in self.roster["agents"]}
@@ -537,6 +538,8 @@ class ControlPanel:
         self._deferred_conv_rebuild = False
         self.confirm_delete_id: str | None = None
         self._rename_dialog: Gtk.Dialog | None = None
+        self._quit_dialog: Gtk.Dialog | None = None
+        self._on_quit_cb = on_quit
         self.status_msg = "Prêt • Échap masque sans stopper la tâche"
         self._quota_refresh_inflight = False
 
@@ -590,7 +593,12 @@ class ControlPanel:
             False,
             0,
         )
-        header.pack_start(make_button("󰅖", "pill-btn", lambda *_: self._hide_panel()), False, False, 0)
+        hide_btn = make_button("󰅖", "pill-btn", lambda *_: self._hide_panel())
+        hide_btn.set_tooltip_text("Masquer sans arrêter les tâches (Échap)")
+        header.pack_start(hide_btn, False, False, 0)
+        quit_btn = make_button("󰐥", "pill-btn pill-danger", lambda *_: self._on_quit())
+        quit_btn.set_tooltip_text("Quitter le panneau (agentic panel --quit)")
+        header.pack_start(quit_btn, False, False, 0)
         root_box.pack_start(header, False, False, 0)
 
         # Tabs
@@ -680,10 +688,93 @@ class ControlPanel:
         if self._rename_dialog is not None:
             self._rename_dialog.destroy()
             self._rename_dialog = None
+        if self._quit_dialog is not None:
+            self._quit_dialog.destroy()
+            self._quit_dialog = None
         self.window.hide()
         n_run = self.chat_view.running_count()
         if n_run > 0:
             self._set_status(f"{n_run} tâche(s) active(s) en arrière-plan • Super+A pour rouvrir")
+
+    def _execute_quit(self) -> None:
+        if self._rename_dialog is not None:
+            self._rename_dialog.destroy()
+            self._rename_dialog = None
+        if self._quit_dialog is not None:
+            self._quit_dialog.destroy()
+            self._quit_dialog = None
+        if self._on_quit_cb is not None:
+            self._on_quit_cb()
+        else:
+            self.chat_view.shutdown()
+            Gtk.main_quit()
+
+    def _on_quit(self) -> None:
+        n_run = self.chat_view.running_count()
+        if n_run <= 0:
+            self._execute_quit()
+            return
+        if self._quit_dialog is not None:
+            self._quit_dialog.present()
+            return
+        dialog = Gtk.Dialog(
+            title="Quitter AGY OpenSpace HQ",
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL,
+            destroy_with_parent=True,
+        )
+        dialog.set_decorated(False)
+        dialog.set_resizable(False)
+        dialog.set_default_size(380, -1)
+        dialog.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        dialog.set_border_width(0)
+        dialog.set_app_paintable(True)
+        screen = dialog.get_screen()
+        rgba_visual = screen.get_rgba_visual() if screen else None
+        if rgba_visual is not None:
+            dialog.set_visual(rgba_visual)
+        dialog.connect("draw", self._on_window_clear)
+        dialog.get_style_context().add_class("rename-dialog")
+        self._quit_dialog = dialog
+
+        def _on_destroy(_w: Gtk.Widget) -> None:
+            if self._quit_dialog is dialog:
+                self._quit_dialog = None
+
+        dialog.connect("destroy", _on_destroy)
+
+        content = dialog.get_content_area()
+        content.set_spacing(8)
+        content.set_margin_top(14)
+        content.set_margin_bottom(10)
+        content.set_margin_start(14)
+        content.set_margin_end(14)
+        content.pack_start(make_label("Quitter complètement le panneau ?", "section-title"), False, False, 0)
+        content.pack_start(
+            make_label(
+                f"{n_run} tâche(s) en cours sera/seront interrompue(s) (agentic panel --quit).",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+
+        cancel_btn = dialog.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        quit_btn = dialog.add_button("Quitter", Gtk.ResponseType.OK)
+        cancel_btn.get_style_context().add_class("pill-btn")
+        quit_btn.get_style_context().add_class("pill-btn")
+        quit_btn.get_style_context().add_class("pill-danger")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def _on_response(_dlg: Gtk.Dialog, resp_id: int) -> None:
+            dialog.destroy()
+            if resp_id == Gtk.ResponseType.OK:
+                self._execute_quit()
+
+        dialog.connect("response", _on_response)
+        dialog.show_all()
 
     def _show_panel(self) -> None:
         self.window.show_all()
@@ -1694,6 +1785,7 @@ def main() -> int:
         selected_agent=args.agent,
         initial_conv_id=args.conv,
         initial_prompt=args.prompt,
+        on_quit=lambda: _shutdown(),
     )
 
     cmd_file = RUNTIME_DIR / "panel_cmd.json"

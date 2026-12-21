@@ -51,7 +51,8 @@
 #custom-agentic-new,
 #custom-agentic-convs,
 #custom-agentic-wall,
-#custom-agentic-ctx {
+#custom-agentic-ctx,
+#custom-agentic-quit {
     padding: 0 8px;
     margin: 2px 1px;
     border-radius: 99px;
@@ -77,4 +78,9 @@
 #custom-agentic-ctx:hover {
     background-color: rgba(148, 226, 213, 0.18);
     color: #94e2d5;
+}
+
+#custom-agentic-quit:hover {
+    background-color: rgba(243, 139, 168, 0.18);
+    color: #f38ba8;
 }

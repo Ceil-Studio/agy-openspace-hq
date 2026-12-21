@@ -84,7 +84,7 @@ Options de `scripts/install.sh` : `--check`, `--install-deps`, `--skip-waybar`, 
 
 Des modèles prêts à copier (sans aucune configuration personnelle) sont fournis dans [`templates/`](templates/) :
 
-- [`templates/waybar-modules.jsonc`](templates/waybar-modules.jsonc) : module `group/agentic` + 5 sous-modules `custom/agentic*` à ajouter à `~/.config/waybar/config.jsonc`.
+- [`templates/waybar-modules.jsonc`](templates/waybar-modules.jsonc) : module `group/agentic` + 6 sous-modules `custom/agentic*` à ajouter à `~/.config/waybar/config.jsonc`.
 - [`templates/waybar-style.css`](templates/waybar-style.css) : styles `#agentic`, `#group-agentic` et `#custom-agentic*` pour `~/.config/waybar/style.css`.
 - [`templates/hyprland.conf`](templates/hyprland.conf) : `exec-once` + raccourcis `Super + A` et `Super + Shift + A` pour Hyprland classique.
 - [`templates/hyprland-lua.lua`](templates/hyprland-lua.lua) : snippet `hl.exec_cmd` / `hl.bind` pour les utilisateurs de `hyprland-lua`.

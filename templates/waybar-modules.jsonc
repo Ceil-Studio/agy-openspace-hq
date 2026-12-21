@@ -15,7 +15,8 @@
             "custom/agentic-new",
             "custom/agentic-convs",
             "custom/agentic-wall",
-            "custom/agentic-ctx"
+            "custom/agentic-ctx",
+            "custom/agentic-quit"
         ]
     },
     "custom/agentic": {
@@ -51,4 +52,10 @@
         "tooltip": true,
         "tooltip-format": "Contexte & Compaction (Iris)",
         "on-click": "~/.local/bin/agentic panel --tab context --show"
+    },
+    "custom/agentic-quit": {
+        "format": "󰐥",
+        "tooltip": true,
+        "tooltip-format": "Quitter le panneau (agentic panel --quit)",
+        "on-click": "~/.local/bin/agentic panel --quit"
     }
