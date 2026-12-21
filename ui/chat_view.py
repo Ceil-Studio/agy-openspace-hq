@@ -21,6 +21,7 @@ from core.chat_client import (  # noqa: E402
     AgyChatSession,
     build_handoff_seed_prompt,
     build_handoff_title,
+    can_delete_handoff_source,
     compose_prompt_with_attachments,
     format_file_size,
     is_image_path,
@@ -33,11 +34,10 @@ from core.chat_client import (  # noqa: E402
 )
 from core.telemetry import (  # noqa: E402
     PROJECT_ROOT,
-    compact_conversations,
+    delete_conversation,
     format_tokens,
     load_state,
     set_conversation_title,
-    suggest_conversation_title,
 )
 
 MAX_ATTACHMENTS = 8
@@ -64,6 +64,7 @@ class ChatTabState:
     last_tool_chip: Gtk.Label | None = None
     has_unread: bool = False
     is_empty: bool = True
+    turn_seq: int = 0
 
 
 class ChatView(Gtk.Box):
@@ -87,6 +88,8 @@ class ChatView(Gtk.Box):
         self._active_tab_id: str = ""
         self._agent_combo_locked = False
         self._effort_combo_locked = False
+        self._deleting_convs: set[str] = set()
+        self._delete_threads: set[threading.Thread] = set()
 
         self._build_ui()
         self._create_tab(agent_id="ceo", make_active=True)
@@ -119,12 +122,21 @@ class ChatView(Gtk.Box):
         return any(t.session.is_running for t in self._tabs.values())
 
     def is_conv_running(self, conv_id: str) -> bool:
-        return any(t.conv_id == conv_id and t.session.is_running for t in self._tabs.values())
+        target = (conv_id or "").strip().lower()
+        if not target:
+            return False
+        return any(
+            (t.conv_id or "").strip().lower() == target and t.session.is_running
+            for t in self._tabs.values()
+        )
 
     def find_tab_by_conv(self, conv_id: str) -> ChatTabState | None:
+        target = (conv_id or "").strip().lower()
+        if not target:
+            return None
         for tid in self._tab_order:
             tab = self._tabs[tid]
-            if tab.conv_id == conv_id:
+            if (tab.conv_id or "").strip().lower() == target:
                 return tab
         return None
 
@@ -187,7 +199,7 @@ class ChatView(Gtk.Box):
         hdr.pack_start(self.usage_lbl, False, False, 0)
 
         btn_compact = Gtk.Button(label="󰆦")
-        btn_compact.set_tooltip_text("Handoff /compact → résume, ouvre et lance un onglet neuf auto-titré")
+        btn_compact.set_tooltip_text("Handoff /compact → résume, ouvre un onglet neuf auto-titré et supprime l'ancienne session après succès de la reprise")
         btn_compact.get_style_context().add_class("pill-btn")
         btn_compact.connect("clicked", lambda *_: self.trigger_handoff_compact())
         hdr.pack_start(btn_compact, False, False, 0)
@@ -761,6 +773,9 @@ class ChatView(Gtk.Box):
         return True
 
     def open_conversation(self, conv_id: str, title: str = "", agent_id: str = "", force: bool = False) -> bool:
+        if (conv_id or "").strip().lower() in self._deleting_convs:
+            self.on_status("Suppression de cette session en cours — patiente un instant.")
+            return False
         # 1. Already open in a tab -> just focus it immediately (keeps live stream untouched!)
         existing = self.find_tab_by_conv(conv_id)
         if existing is not None:
@@ -860,7 +875,7 @@ class ChatView(Gtk.Box):
             self.active_tab.effort = eid
             self.on_status(f"Effort défini : {combo.get_active_text()}")
 
-    def trigger_handoff_compact(self, tab: ChatTabState | None = None) -> bool:
+    def trigger_handoff_compact(self, tab: ChatTabState | None = None, delete_source: bool = True) -> bool:
         target = tab or self.active_tab
         if target.session.is_running:
             self.on_status("Attends la fin du tour avant de compacter cette session.")
@@ -868,8 +883,17 @@ class ChatView(Gtk.Box):
         if not target.conv_id:
             self.on_status("Session encore neuve : rien à compacter.")
             return False
+        if target.conv_id.strip().lower() in self._deleting_convs:
+            self.on_status("Suppression déjà en cours pour cette session.")
+            return False
         old_cid = target.conv_id
-        self.send_prompt(HANDOFF_PROMPT, tab=target, effort_override="low", on_handoff_source=old_cid)
+        self.send_prompt(
+            HANDOFF_PROMPT,
+            tab=target,
+            effort_override="low",
+            on_handoff_source=old_cid,
+            handoff_delete_source=delete_source,
+        )
         return True
 
     def _on_send_or_cancel(self, _btn) -> None:
@@ -884,7 +908,7 @@ class ChatView(Gtk.Box):
         if text.lower() in ("/compact", "/handoff") and not tab.attachments:
             self._set_input_text("")
             tab.draft_text = ""
-            self.trigger_handoff_compact(tab)
+            self.trigger_handoff_compact(tab, delete_source=(text.lower() == "/compact"))
             return
         self._set_input_text("")
         tab.draft_text = ""
@@ -908,11 +932,17 @@ class ChatView(Gtk.Box):
         effort_override: str | None = None,
         on_handoff_source: str | None = None,
         auto_title: str | None = None,
+        on_turn_done: Callable[[str, str, str], None] | None = None,
+        handoff_delete_source: bool = True,
     ) -> None:
         target = tab or self.active_tab
+        if (target.conv_id or "").strip().lower() in self._deleting_convs:
+            self.on_status("Suppression de cette session en cours — patiente un instant.")
+            return
         if target.session.is_running:
             self.on_status("Cet onglet est déjà en cours — ouvre un onglet « + » pour écrire en parallèle.")
             return
+        target.turn_seq += 1
         pending_atts = list(target.attachments)
         self._clear_attachments(target)
         display_text = (prompt or "").strip() or "Analyse les pièces jointes ci-dessous."
@@ -953,6 +983,12 @@ class ChatView(Gtk.Box):
             target.title = desired_title[:28]
 
             def _bg_title(target_cid: str = cid, label: str = desired_title, is_done: bool = from_done) -> None:
+                try:
+                    cur_state = load_state()
+                    if isinstance(cur_state, dict) and cur_state.get("privacy_mode", False):
+                        return
+                except Exception:
+                    pass
                 ok, _msg = set_conversation_title(target_cid, label)
                 if ok:
                     def _refresh_conv(c: str = target_cid) -> bool:
@@ -1042,7 +1078,9 @@ class ChatView(Gtk.Box):
                         self.on_status(f"Réponse prête dans « {target.title[:24]} ».")
                     else:
                         self.on_status("Réponse terminée.")
-                    if on_handoff_source and target.streaming_buffer.strip():
+                    if on_handoff_source and not target.streaming_buffer.strip():
+                        self.on_status("Fiche de reprise vide : aucune nouvelle session créée, ancienne conservée.")
+                    elif on_handoff_source and target.streaming_buffer.strip():
                         try:
                             state = load_state()
                             if not isinstance(state, dict):
@@ -1061,7 +1099,6 @@ class ChatView(Gtk.Box):
                         if privacy_mode:
                             new_title = "Session reprise"
                             auto_title_arg: str | None = None
-                            should_title_src = False
                         else:
                             new_title = build_handoff_title(
                                 handoff_text,
@@ -1069,8 +1106,9 @@ class ChatView(Gtk.Box):
                                 source_is_custom=src_is_custom and bool(src_title),
                             )
                             auto_title_arg = new_title
-                            should_title_src = not src_is_custom
-                        src_tab_title = target.title.strip()
+                        src_tab = target
+                        src_turn_seq = target.turn_seq
+                        src_id_raw = on_handoff_source
                         seed_prompt = build_handoff_seed_prompt(handoff_text, on_handoff_source)
                         fresh = self._create_tab(
                             agent_id=target.agent_id,
@@ -1085,8 +1123,10 @@ class ChatView(Gtk.Box):
                         if fresh.session.is_running or fresh.tab_id == target.tab_id:
                             self._set_input_text(seed_prompt)
                             self._render_tab_strip()
-                            self.on_status(f"Fiche prête : « {new_title} » (Entrée pour repartir) • compaction en fond…")
-                        else:
+                            self.on_status(
+                                f"Fiche prête : « {new_title} » (Entrée pour repartir) • ancienne session conservée"
+                            )
+                        elif not handoff_delete_source:
                             self.send_prompt(
                                 seed_prompt,
                                 tab=fresh,
@@ -1097,56 +1137,133 @@ class ChatView(Gtk.Box):
                                 fresh.title = "Session reprise"
                                 self._render_tab_strip()
                             self.on_status(
-                                f"Reprise auto lancée : « {new_title} » • compaction de l'ancienne session…"
+                                f"Reprise auto lancée : « {new_title} » • ancienne session conservée"
                             )
+                        else:
+                            def _delete_source_after_handoff(
+                                new_status: str,
+                                new_err: str,
+                                new_cid: str,
+                                *,
+                                old_id: str = src_id_raw,
+                                old_norm: str = src_cid,
+                                old_tab: ChatTabState = src_tab,
+                                old_turn_seq: int = src_turn_seq,
+                                new_tab: ChatTabState = fresh,
+                            ) -> None:
+                                old_present = old_tab.tab_id in self._tabs
+                                old_same_tab_modified = old_present and (
+                                    old_tab.turn_seq != old_turn_seq
+                                    or (old_tab.conv_id or "").strip().lower() != old_norm
+                                )
+                                has_other_tab = any(
+                                    t.tab_id != old_tab.tab_id
+                                    and (t.conv_id or "").strip().lower() == old_norm
+                                    for t in self._tabs.values()
+                                )
+                                old_running = self.is_conv_running(old_norm) or (
+                                    old_present and not old_same_tab_modified and old_tab.session.is_running
+                                )
+                                old_modified = old_same_tab_modified or has_other_tab
+                                allowed, reason = can_delete_handoff_source(
+                                    old_id,
+                                    new_cid,
+                                    new_status,
+                                    saw_result=new_tab.session.last_saw_result,
+                                    source_running=old_running,
+                                    source_modified=old_modified,
+                                )
+                                if not allowed:
+                                    if new_status == "ERROR" and new_err:
+                                        self.on_status(f"{reason} ({new_err[:40]})")
+                                    else:
+                                        self.on_status(reason)
+                                    return
+                                if old_norm in self._deleting_convs:
+                                    return
+                                self._deleting_convs.add(old_norm)
+                                self.on_status(f"Suppression de l'ancienne session {old_id[:8]}…")
 
-                        def _bg_compact(
-                            src_id: str = on_handoff_source,
-                            src_norm: str = src_cid,
-                            allow_title_src: bool = should_title_src,
-                            derived_title: str = new_title,
-                            orig_tab_title: str = src_tab_title,
-                            sheet_text: str = handoff_text,
-                        ) -> None:
-                            if allow_title_src:
-                                candidate = derived_title.removesuffix(" (suite)").strip()
-                                if (
-                                    not candidate
-                                    or candidate == "Suite de session"
-                                    or candidate.lower() == "[masqué]"
-                                    or candidate == orig_tab_title
-                                ):
-                                    suggested = suggest_conversation_title(src_norm, fallback_text=sheet_text)
-                                    if suggested and suggested.strip().lower() != "[masqué]":
-                                        candidate = suggested
-                                    elif candidate == "Suite de session" or candidate.lower() == "[masqué]":
-                                        candidate = ""
-                                if candidate:
+                                def _bg_delete() -> None:
                                     try:
-                                        cur_state = load_state()
-                                        if not isinstance(cur_state, dict):
-                                            cur_state = {}
-                                    except Exception:
-                                        cur_state = {}
-                                    cur_titles = cur_state.get("custom_titles", {})
-                                    already_custom = (
-                                        isinstance(cur_titles, dict)
-                                        and bool(str(cur_titles.get(src_norm) or "").strip())
-                                    )
-                                    if not cur_state.get("privacy_mode", False) and not already_custom:
-                                        ok_t, _msg_t = set_conversation_title(src_id, candidate)
-                                        if ok_t:
-                                            def _refresh_src(c: str = src_id) -> bool:
-                                                self.on_conversation_changed(c)
-                                                return False
-                                            GLib.idle_add(_refresh_src)
-                            ok, msg = compact_conversations(src_id, dry_run=False)
-                            def _notify_compact() -> bool:
-                                self.on_status(f"Compaction : {msg}" if ok else msg)
-                                return False
-                            GLib.idle_add(_notify_compact)
+                                        ok, msg = delete_conversation(old_id)
+                                    except Exception as exc:
+                                        ok, msg = False, f"Erreur suppression : {exc}"
+                                    cur_thread = threading.current_thread()
 
-                        threading.Thread(target=_bg_compact, daemon=True).start()
+                                    def _after_delete() -> bool:
+                                        try:
+                                            if ok:
+                                                self.on_conversation_changed(old_id)
+                                                detached = False
+                                                old_still_matches = (
+                                                    old_tab.tab_id in self._tabs
+                                                    and not old_tab.session.is_running
+                                                    and (old_tab.conv_id or "").strip().lower() == old_norm
+                                                    and old_tab.turn_seq == old_turn_seq
+                                                )
+                                                if old_still_matches:
+                                                    is_viewing_old = self._active_tab_id == old_tab.tab_id
+                                                    live_draft = (
+                                                        self._get_input_text()
+                                                        if is_viewing_old
+                                                        else old_tab.draft_text
+                                                    )
+                                                    keep_open = (
+                                                        is_viewing_old
+                                                        or bool(live_draft.strip())
+                                                        or bool(old_tab.attachments)
+                                                        or len(self._tabs) <= 1
+                                                    )
+                                                    if keep_open:
+                                                        old_tab.conv_id = None
+                                                        old_tab.is_empty = False
+                                                        self._add_bubble(
+                                                            old_tab,
+                                                            "tool",
+                                                            "Session d'origine supprimée — contenu conservé ici.",
+                                                        )
+                                                        if is_viewing_old:
+                                                            self._sync_header_for_active()
+                                                        self._render_tab_strip()
+                                                        detached = True
+                                                    else:
+                                                        self._close_tab(old_tab.tab_id)
+                                                if new_tab.tab_id in self._tabs:
+                                                    suffix = " (onglet détaché)" if detached else ""
+                                                    self.on_status(
+                                                        f"Reprise prête • ancienne session {old_id[:8]} supprimée{suffix}."
+                                                    )
+                                                else:
+                                                    self.on_status(
+                                                        f"Ancienne session {old_id[:8]} supprimée (onglet de reprise fermé)."
+                                                    )
+                                            else:
+                                                self.on_status(f"Ancienne session conservée : {msg}")
+                                        finally:
+                                            self._deleting_convs.discard(old_norm)
+                                            self._delete_threads.discard(cur_thread)
+                                        return False
+
+                                    GLib.idle_add(_after_delete)
+
+                                del_thread = threading.Thread(target=_bg_delete, daemon=True)
+                                self._delete_threads.add(del_thread)
+                                del_thread.start()
+
+                            self.send_prompt(
+                                seed_prompt,
+                                tab=fresh,
+                                effort_override="low",
+                                auto_title=auto_title_arg,
+                                on_turn_done=_delete_source_after_handoff,
+                            )
+                            if privacy_mode:
+                                fresh.title = "Session reprise"
+                                self._render_tab_strip()
+                            self.on_status(
+                                f"Reprise auto lancée : « {new_title} » • suppression auto après succès de la reprise…"
+                            )
                 elif status == "CANCELLED":
                     if target.streaming_label is not None:
                         if target.streaming_buffer:
@@ -1166,6 +1283,8 @@ class ChatView(Gtk.Box):
                     self.input_view.grab_focus()
                 self._render_tab_strip()
                 GLib.idle_add(self._scroll_to_bottom, target)
+                if on_turn_done is not None:
+                    on_turn_done(status, err, cid)
                 return False
             GLib.idle_add(_ui)
 
@@ -1184,6 +1303,9 @@ class ChatView(Gtk.Box):
 
     def _on_open_kitty_fallback(self, _btn) -> None:
         tab = self.active_tab
+        if (tab.conv_id or "").strip().lower() in self._deleting_convs:
+            self.on_status("Suppression de cette session en cours — ouverture bloquée.")
+            return
         if tab.conv_id:
             cmd = ["kitty", "--title", f"AGY • {tab.title[:32]}", "-d", str(PROJECT_ROOT), "-e", "agy", "--resume", tab.conv_id]
         else:
@@ -1195,3 +1317,6 @@ class ChatView(Gtk.Box):
         for tab in list(self._tabs.values()):
             if tab.session.is_running:
                 tab.session.cancel()
+        for t in list(self._delete_threads):
+            if t.is_alive():
+                t.join(timeout=2.5)

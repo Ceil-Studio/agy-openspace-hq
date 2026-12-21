@@ -533,6 +533,8 @@ class ControlPanel:
         self.search_text = ""
         self._search_timer: int | None = None
         self._refresh_inflight = False
+        self._pending_conv_refresh = False
+        self._deferred_conv_rebuild = False
         self.confirm_delete_id: str | None = None
         self._rename_dialog: Gtk.Dialog | None = None
         self.status_msg = "Prêt • Échap masque sans stopper la tâche"
@@ -614,7 +616,7 @@ class ControlPanel:
         self.chat_view = ChatView(
             self.roster,
             on_status=self._set_status,
-            on_conversation_changed=lambda _cid: GLib.idle_add(lambda: (self._refresh(False) or False)),
+            on_conversation_changed=self._on_chat_conversation_changed,
         )
         self.chat_view.set_margin_top(8)
         self.chat_view.set_margin_bottom(8)
@@ -794,14 +796,39 @@ class ControlPanel:
         threading.Thread(target=_worker, daemon=True).start()
         return True
 
+    def _trigger_async_refresh(self, rebuild_conversations: bool = False) -> None:
+        if rebuild_conversations:
+            self._deferred_conv_rebuild = True
+        if self._refresh_inflight:
+            self._pending_conv_refresh = True
+            return
+        self._refresh_inflight = True
+
+        def _worker() -> None:
+            snap = None
+            try:
+                snap = _collect_snapshot()
+            except Exception:
+                pass
+            GLib.idle_add(self._apply_periodic_refresh, snap)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _apply_periodic_refresh(self, snap: dict[str, Any] | None) -> bool:
         self._refresh_inflight = False
         if snap is not None:
             self.snapshot = snap
             self._render_header()
         focus = self.window.get_focus()
-        if not isinstance(focus, Gtk.Entry) and self.current_tab in ("context", "events"):
-            self._rebuild_content()
+        if not isinstance(focus, Gtk.Entry):
+            if self.current_tab in ("context", "events"):
+                self._rebuild_content()
+            elif self.current_tab == "conversations" and self._deferred_conv_rebuild:
+                self._deferred_conv_rebuild = False
+                self._rebuild_content()
+        if self._pending_conv_refresh and self.window.get_visible():
+            self._pending_conv_refresh = False
+            self._trigger_async_refresh(rebuild_conversations=self._deferred_conv_rebuild)
         return False
 
     def _run_bg(self, fn, on_done) -> None:
@@ -970,6 +997,14 @@ class ControlPanel:
         self._update_tab_styles()
         self.stack.set_visible_child_name("chat")
         self.chat_view.start_new("ceo")
+
+    def _on_chat_conversation_changed(self, _cid: str) -> None:
+        def _apply() -> bool:
+            if not self.window.get_visible():
+                return False
+            self._trigger_async_refresh(rebuild_conversations=(self.current_tab == "conversations"))
+            return False
+        GLib.idle_add(_apply)
 
     def _on_resume(self, conv: dict[str, Any]) -> None:
         self.current_tab = "chat"

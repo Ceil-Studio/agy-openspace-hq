@@ -302,6 +302,114 @@ class TestChatClient(unittest.TestCase):
             "Suite de session",
         )
 
+    def test_can_delete_handoff_source(self) -> None:
+        src = "11111111-2222-3333-4444-555555555555"
+        new = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp)
+            ok, msg = chat_client.can_delete_handoff_source(
+                src, new, "SUCCESS", saw_result=True, conversations_dir=cdir
+            )
+            self.assertFalse(ok)
+            self.assertIn("non enregistrée", msg)
+
+            (cdir / f"{new}.db").write_bytes(b"")
+            ok_empty, _ = chat_client.can_delete_handoff_source(
+                src, new, "SUCCESS", saw_result=True, conversations_dir=cdir
+            )
+            self.assertFalse(ok_empty)
+
+            (cdir / f"{new}.db").write_bytes(b"sqlite")
+            # Default saw_result=False is strictly fail-closed
+            ok_no_res, msg_no_res = chat_client.can_delete_handoff_source(
+                src, new, "SUCCESS", conversations_dir=cdir
+            )
+            self.assertFalse(ok_no_res)
+            self.assertIn("résultat absent", msg_no_res)
+
+            ok_valid, msg_valid = chat_client.can_delete_handoff_source(
+                src.upper(), new.upper(), "SUCCESS", saw_result=True, conversations_dir=cdir
+            )
+            self.assertTrue(ok_valid)
+            self.assertEqual(msg_valid, "")
+
+            (cdir / f"{new}.db").unlink()
+            (cdir / f"{new}.db-wal").write_bytes(b"wal")
+            ok_wal, _ = chat_client.can_delete_handoff_source(
+                src, new, "SUCCESS", saw_result=True, conversations_dir=cdir
+            )
+            self.assertTrue(ok_wal)
+
+            for bad_status, expected in [("CANCELLED", "interrompue"), ("ERROR", "échouée"), ("BUSY", "échouée")]:
+                ok_s, msg_s = chat_client.can_delete_handoff_source(
+                    src, new, bad_status, saw_result=True, conversations_dir=cdir
+                )
+                self.assertFalse(ok_s)
+                self.assertIn(expected, msg_s)
+
+            self.assertFalse(
+                chat_client.can_delete_handoff_source(src, "", "SUCCESS", saw_result=True, conversations_dir=cdir)[0]
+            )
+            self.assertFalse(
+                chat_client.can_delete_handoff_source("bad", new, "SUCCESS", saw_result=True, conversations_dir=cdir)[0]
+            )
+            self.assertFalse(
+                chat_client.can_delete_handoff_source(src, src.upper(), "SUCCESS", saw_result=True, conversations_dir=cdir)[0]
+            )
+            self.assertFalse(
+                chat_client.can_delete_handoff_source(
+                    src, new, "SUCCESS", saw_result=True, source_running=True, conversations_dir=cdir
+                )[0]
+            )
+            self.assertFalse(
+                chat_client.can_delete_handoff_source(
+                    src, new, "SUCCESS", saw_result=True, source_modified=True, conversations_dir=cdir
+                )[0]
+            )
+
+            missing_dir = cdir / "missing"
+            ok_miss, msg_miss = chat_client.can_delete_handoff_source(
+                src, new, "SUCCESS", saw_result=True, conversations_dir=missing_dir
+            )
+            self.assertFalse(ok_miss)
+            self.assertIn("introuvable", msg_miss)
+            self.assertTrue(
+                chat_client.can_delete_handoff_source(
+                    src, new, "SUCCESS", saw_result=True, require_persisted=False, conversations_dir=missing_dir
+                )[0]
+            )
+
+    def test_chat_session_last_saw_result_flag(self) -> None:
+        import io
+        from unittest.mock import MagicMock, patch
+
+        sess = chat_client.AgyChatSession(cwd=ROOT)
+        self.assertFalse(sess.last_saw_result)
+
+        def _fake_popen(lines: list[str]) -> MagicMock:
+            p = MagicMock()
+            p.stdout = io.StringIO("\n".join(lines) + "\n")
+            p.stderr = io.StringIO("")
+            p.returncode = 0
+            p.poll.return_value = 0
+            p.wait.return_value = 0
+            return p
+
+        done_no_res: list[tuple[str, str, str]] = []
+        with patch("core.chat_client.subprocess.Popen", return_value=_fake_popen(['{"event":"init","conversation_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}'])):
+            sess._run_worker("hi", "ceo", None, "low", None, None, None, None, lambda s, e, c: done_no_res.append((s, e, c)))
+        self.assertEqual(done_no_res[0][0], "SUCCESS")
+        self.assertFalse(sess.last_saw_result)
+
+        done_with_res: list[tuple[str, str, str]] = []
+        with patch(
+            "core.chat_client.subprocess.Popen",
+            return_value=_fake_popen(['{"event":"result","result":{"conversation_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","status":"SUCCESS"}}']),
+        ):
+            sess._run_worker("hi", "ceo", None, "low", None, None, None, None, lambda s, e, c: done_with_res.append((s, e, c)))
+        self.assertEqual(done_with_res[0][0], "SUCCESS")
+        self.assertTrue(sess.last_saw_result)
+
     def test_parse_stream_event(self) -> None:
         ev = chat_client.parse_stream_event('{"event":"init","conversation_id":"abc"}')
         self.assertIsNotNone(ev)
@@ -1180,6 +1288,29 @@ class TestCustomConversationTitles(unittest.TestCase):
                 self.assertLessEqual(len(cut), 56)
                 self.assertEqual(cut, "Analyser la latence des requêtes SQLite et nettoyer")
 
+                handoff = (
+                    "Reprends ce chantier à partir de cette fiche de reprise.\n\n"
+                    "- **Titre court** : `Suppression auto après /compact`\n"
+                    "- **Objectif** : Dans le chat intégré AGY OpenSpace HQ"
+                )
+                self.assertEqual(
+                    telemetry.suggest_conversation_title(cid, fallback_text=handoff),
+                    "Suppression auto après /compact",
+                )
+                masked_handoff = (
+                    "- **Titre court** : [masqué]\n"
+                    "- **Objectif** : Garder ce repli propre."
+                )
+                self.assertEqual(
+                    telemetry.suggest_conversation_title(cid, fallback_text=masked_handoff),
+                    "Garder ce repli propre",
+                )
+                empty_short_handoff = "- **Titre court** :\n- Autre ligne utile"
+                self.assertEqual(
+                    telemetry.suggest_conversation_title(cid, fallback_text=empty_short_handoff),
+                    "Autre ligne utile",
+                )
+
     def test_collect_snapshot_custom_titles_priority_focus_and_privacy(self) -> None:
         import sqlite3
         from unittest.mock import patch
@@ -1247,19 +1378,41 @@ class TestCustomConversationTitles(unittest.TestCase):
                     stdout="No conversations matched.\nSkipped 1 active conversation(s).\n",
                     stderr="",
                 )
+                sentinel = {"ts": 123.0, "key": ("sentinel",)}
+                telemetry._SNAPSHOT_SLOW_CACHE = sentinel
                 with patch("core.telemetry.subprocess.run", return_value=skipped_proc):
                     ok_skip, _ = telemetry.delete_conversation(cid)
                 self.assertFalse(ok_skip)
+                self.assertIs(telemetry._SNAPSHOT_SLOW_CACHE, sentinel)
                 self.assertEqual(
                     hook_fast.load_state()["custom_titles"].get(cid),
                     "Titre à préserver puis supprimer",
                 )
 
+                absent_proc = MagicMock(returncode=0, stdout="No conversations matched.\n", stderr="")
+                with patch("core.telemetry.subprocess.run", return_value=absent_proc):
+                    ok_abs, msg_abs = telemetry.delete_conversation(cid.upper())
+                self.assertFalse(ok_abs)
+                self.assertIn("déjà absente", msg_abs)
+
+                # Simulate a stale snapshot refresh finishing after delete increments _SNAPSHOT_CACHE_GEN
                 ok_proc = MagicMock(returncode=0, stdout="Deleted 1 conversation(s).\n", stderr="")
                 with patch("core.telemetry.subprocess.run", return_value=ok_proc):
-                    ok_del, _ = telemetry.delete_conversation(cid)
+                    ok_del, _ = telemetry.delete_conversation(cid.upper())
                 self.assertTrue(ok_del)
+                self.assertIsNone(telemetry._SNAPSHOT_SLOW_CACHE)
                 self.assertNotIn(cid, hook_fast.load_state().get("custom_titles", {}))
+
+                stale_gen = telemetry._SNAPSHOT_CACHE_GEN
+                with patch("core.telemetry.subprocess.run", return_value=ok_proc):
+                    def _slow_list(limit=60, state=None):
+                        ok_inner, _ = telemetry.delete_conversation(cid)
+                        self.assertTrue(ok_inner)
+                        return ([{"id": cid, "size_mb": 1.0, "is_active": False, "title": "Zombie", "modified_ts": 0.0, "step_count": 1, "metrics": {}}], {})
+                    with patch.object(telemetry, "_list_conversations_raw", side_effect=_slow_list),                          patch.object(telemetry, "collect_usage_summary", return_value={}):
+                        telemetry.collect_snapshot(force_refresh=True)
+                self.assertGreater(telemetry._SNAPSHOT_CACHE_GEN, stale_gen)
+                self.assertIsNone(telemetry._SNAPSHOT_SLOW_CACHE)
 
 
 if __name__ == "__main__":

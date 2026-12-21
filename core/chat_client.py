@@ -15,11 +15,16 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from core import telemetry as _telemetry
 from core.telemetry import (
     BRAIN_DIR,
     MAX_TITLE_LEN,
     PROJECT_ROOT,
     UUID_RE,
+    _MASKED_TITLE,
+    _SHORT_TITLE_LINE_RE,
+    _SHORT_TITLE_RE,
+    _clean_title_piece,
     suggest_conversation_title,
 )
 
@@ -308,18 +313,7 @@ HANDOFF_PROMPT = (
     "- **Prochaine action immédiate**"
 )
 
-_SHORT_TITLE_RE = re.compile(
-    r"(?:^|\n)[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
-    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*([^\r\n]+)",
-    re.IGNORECASE,
-)
-_SHORT_TITLE_LINE_RE = re.compile(
-    r"^[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
-    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*[^\r\n]*$",
-    re.IGNORECASE | re.MULTILINE,
-)
 _SUITE_SUFFIX_RE = re.compile(r"(?:\s*\(suite(?:\s+\d+)?\))+\s*$", re.IGNORECASE)
-_MASKED_TITLE = "[masqué]"
 
 
 def _clamp_title(text: str, max_len: int = MAX_TITLE_LEN) -> str:
@@ -331,17 +325,6 @@ def _clamp_title(text: str, max_len: int = MAX_TITLE_LEN) -> str:
     if sp >= max_len // 2:
         cut = cut[:sp]
     return cut.rstrip(" ,;:-–—…").strip()
-
-
-def _clean_title_piece(raw: str) -> str:
-    txt = _MD_LINK_RE.sub(r"\1", str(raw or ""))
-    txt = txt.replace("`", "").replace("**", "").replace("__", "")
-    txt = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", txt)
-    txt = " ".join(txt.split())
-    for _ in range(2):
-        txt = txt.strip(" \t\"'«»“”")
-        txt = re.sub(r"(?:…|\.{3,})\s*$", "", txt)
-    return txt.strip()
 
 
 def build_handoff_title(
@@ -389,6 +372,52 @@ def build_handoff_seed_prompt(handoff_text: str, prev_conv_id: str = "") -> str:
     )
 
 
+def can_delete_handoff_source(
+    src_conv_id: str,
+    new_conv_id: str,
+    new_turn_status: str,
+    *,
+    saw_result: bool = False,
+    source_running: bool = False,
+    source_modified: bool = False,
+    require_persisted: bool = True,
+    conversations_dir: Path | None = None,
+) -> tuple[bool, str]:
+    """Fail-closed guard before deleting a /compact source conversation."""
+    if new_turn_status != "SUCCESS":
+        if new_turn_status == "CANCELLED":
+            return False, "Reprise interrompue : ancienne session conservée."
+        return False, "Reprise échouée : ancienne session conservée."
+    if not saw_result:
+        return False, "Reprise non confirmée (résultat absent) : ancienne session conservée."
+    src = (src_conv_id or "").strip().lower()
+    new = (new_conv_id or "").strip().lower()
+    if not UUID_RE.fullmatch(src) or not UUID_RE.fullmatch(new):
+        return False, "ID de session invalide : ancienne session conservée."
+    if src == new:
+        return False, "Même session détectée : suppression annulée."
+    if source_running:
+        return False, "Ancienne session encore active : non supprimée."
+    if source_modified:
+        return False, "Ancienne session réutilisée : non supprimée."
+    if require_persisted:
+        cdir = conversations_dir if conversations_dir is not None else _telemetry.CONVERSATIONS_DIR
+        if not cdir.is_dir():
+            return False, "Répertoire des sessions introuvable : ancienne conservée."
+        persisted = False
+        for ext in (".db", ".db-wal", ".pb"):
+            candidate = cdir / f"{new}{ext}"
+            try:
+                if candidate.is_file() and candidate.stat().st_size > 0:
+                    persisted = True
+                    break
+            except OSError:
+                continue
+        if not persisted:
+            return False, "Nouvelle session non enregistrée sur disque : ancienne conservée."
+    return True, ""
+
+
 def build_agy_command(
     prompt: str,
     agent_id: str | None = None,
@@ -415,11 +444,17 @@ class AgyChatSession:
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
         self._cancelled = False
+        self._last_saw_result = False
 
     @property
     def is_running(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def last_saw_result(self) -> bool:
+        with self._lock:
+            return self._last_saw_result
 
     def cancel(self) -> None:
         with self._lock:
@@ -453,7 +488,9 @@ class AgyChatSession:
             if on_done:
                 on_done("BUSY", "Une réponse est déjà en cours.", conv_id or "")
             return
-        self._cancelled = False
+        with self._lock:
+            self._cancelled = False
+            self._last_saw_result = False
         threading.Thread(
             target=self._run_worker,
             args=(prompt, agent_id, conv_id, effort, on_init, on_text_delta, on_step, on_usage, on_done),
@@ -558,5 +595,6 @@ class AgyChatSession:
         finally:
             with self._lock:
                 self._proc = None
+                self._last_saw_result = saw_result
             if on_done:
                 on_done(final_status, final_error, final_cid)

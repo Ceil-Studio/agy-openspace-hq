@@ -67,7 +67,19 @@ _RESET_IN_RE = re.compile(r"^(?:(\d+)j)?(?:(\d+)h)?(?:(\d+)m|(?<=h)(\d+))?(?:(\d
 _USER_REQUEST_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]{1,80}>")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)", re.IGNORECASE)
+_ANY_MD_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\s]+)\)")
 _URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+_SHORT_TITLE_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
+    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*([^\r\n]+)",
+    re.IGNORECASE,
+)
+_SHORT_TITLE_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*•][ \t]*)?(?:#{1,4}[ \t]*)?(?:\*{1,2})?titre\s+court"
+    r"[ \t]*(?::[ \t]*(?:\*{1,2})?|(?:\*{1,2})[ \t]*:[ \t]*(?:\*{1,2})?)[ \t]*[^\r\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_MASKED_TITLE = "[masqué]"
 _OBJECTIF_RE = re.compile(
     r"(?<![\w-])objectif\s*\*{0,2}\s*:\s*\*{0,2}[ \t]*(?:[\r\n]+[ \t]*)?([^\r\n]+)",
     re.IGNORECASE,
@@ -102,6 +114,8 @@ _ROSTER_CACHE: tuple[tuple[Path, int, int], dict[str, Any]] | None = None
 _TRANSCRIPT_METRICS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 _TRANSCRIPT_METRICS_LOCK = threading.Lock()
 _SNAPSHOT_SLOW_CACHE: dict[str, Any] | None = None
+_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_CACHE_GEN = 0
 
 
 def load_roster() -> dict[str, Any]:
@@ -561,16 +575,33 @@ def _sanitize_title_text(raw: str) -> str:
     return _truncate_title_words(txt, _SUGGEST_MAX_LEN)
 
 
+def _clean_title_piece(raw: str) -> str:
+    txt = _ANY_MD_LINK_RE.sub(r"\1", str(raw or ""))
+    txt = txt.replace("`", "").replace("**", "").replace("__", "")
+    txt = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", txt)
+    txt = " ".join(txt.split())
+    for _ in range(2):
+        txt = txt.strip(" \t\"'«»“”")
+        txt = re.sub(r"(?:…|\.{3,})\s*$", "", txt)
+    return txt.strip()
+
+
 def _clean_title_candidate(raw: str) -> str:
     text = str(raw or "").replace("’", "'")
     text = _USER_REQUEST_TAG_RE.sub("\n", text)
-    m = _OBJECTIF_RE.search(text)
+    m_short = _SHORT_TITLE_RE.search(text)
+    if m_short:
+        cleaned_short = _truncate_title_words(_clean_title_piece(m_short.group(1)), _SUGGEST_MAX_LEN)
+        if len(cleaned_short) >= 4 and cleaned_short.lower() != _MASKED_TITLE:
+            return cleaned_short
+    text_no_short = _SHORT_TITLE_LINE_RE.sub("", text)
+    m = _OBJECTIF_RE.search(text_no_short)
     if m:
         first_sentence = _SENTENCE_SPLIT_RE.split(m.group(1).strip(), maxsplit=1)[0]
         cleaned = _sanitize_title_text(first_sentence)
         if cleaned:
             return cleaned
-    for line in text.splitlines():
+    for line in text_no_short.splitlines():
         cleaned = _sanitize_title_text(line)
         if cleaned:
             return cleaned
@@ -1195,7 +1226,9 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
     mono = time.monotonic()
 
     cache_key = (SUMMARIES_DB, CONVERSATIONS_DIR, BRAIN_DIR, ROSTER_PATH)
-    slow = _SNAPSHOT_SLOW_CACHE
+    with _SNAPSHOT_CACHE_LOCK:
+        slow = _SNAPSHOT_SLOW_CACHE
+        cache_gen = _SNAPSHOT_CACHE_GEN
     if (
         not force_refresh
         and slow is not None
@@ -1208,13 +1241,15 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
     else:
         raw_convs, db_flags = _list_conversations_raw(limit=60, state=state)
         usage_fresh = collect_usage_summary(roster=roster)
-        _SNAPSHOT_SLOW_CACHE = {
-            "ts": mono,
-            "key": cache_key,
-            "raw_convs": raw_convs,
-            "db_flags": db_flags,
-            "usage": usage_fresh,
-        }
+        with _SNAPSHOT_CACHE_LOCK:
+            if _SNAPSHOT_CACHE_GEN == cache_gen:
+                _SNAPSHOT_SLOW_CACHE = {
+                    "ts": mono,
+                    "key": cache_key,
+                    "raw_convs": raw_convs,
+                    "db_flags": db_flags,
+                    "usage": usage_fresh,
+                }
         usage = usage_fresh
 
     state_sessions = state.get("sessions", {}) if isinstance(state.get("sessions"), dict) else {}
@@ -1710,24 +1745,29 @@ def maybe_auto_compact(
 
 
 def delete_conversation(conv_id: str) -> tuple[bool, str]:
+    global _SNAPSHOT_SLOW_CACHE, _SNAPSHOT_CACHE_GEN
     cid = (conv_id or "").strip()
     if not UUID_RE.fullmatch(cid):
         return False, "ID invalide."
+    cid_low = cid.lower()
     try:
-        proc = subprocess.run(["agy", "conversations", "clean", "-y", cid], text=True, capture_output=True, timeout=30)
+        proc = subprocess.run(["agy", "conversations", "clean", "-y", cid_low], text=True, capture_output=True, timeout=30)
     except Exception as exc:
         return False, f"Erreur suppression : {exc}"
     output = (proc.stdout or proc.stderr or "").strip()
-    db_still_exists = (CONVERSATIONS_DIR / f"{cid}.db").is_file()
+    db_still_exists = any(
+        (CONVERSATIONS_DIR / f"{cid_low}{ext}").is_file() for ext in (".db", ".db-wal", ".pb")
+    )
     if proc.returncode != 0:
         return False, output[-300:] or "Échec de la suppression."
-    if "Skipped" in output or "No conversations matched" in output or db_still_exists:
+    if "Skipped" in output or db_still_exists:
         cont_pids = _find_continue_agy_pids()
         if cont_pids:
             pid_txt = ", ".join(str(p) for p in cont_pids)
             return False, f"Ouverte dans un autre processus (ex. terminal agy -c, PID {pid_txt}). Fermez-le puis réessayez."
         return False, "Impossible de supprimer : conversation encore ouverte dans un autre processus."
-    cid_low = cid.lower()
+    if "No conversations matched" in output:
+        return False, "Session déjà absente du disque."
 
     def _clear_title(st: dict[str, Any]) -> None:
         titles = st.get("custom_titles")
@@ -1735,7 +1775,10 @@ def delete_conversation(conv_id: str) -> tuple[bool, str]:
             titles.pop(cid_low, None)
 
     update_state(_clear_title)
-    append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {cid[:8]}", "source": "inferred"})
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE_GEN += 1
+        _SNAPSHOT_SLOW_CACHE = None
+    append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {cid_low[:8]}", "source": "inferred"})
     return True, output[-300:] if output else "Conversation supprimée."
 
 
