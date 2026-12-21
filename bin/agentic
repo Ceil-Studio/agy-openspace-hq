@@ -18,6 +18,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core import accounts as _accounts  # noqa: E402
+from core.model_router import (  # noqa: E402
+    MODELS_CACHE_PATH,
+    get_cached_models,
+    get_third_party_status,
+    model_provider,
+    read_settings_default_model,
+    resolve_effective_model,
+)
 from core.telemetry import (  # noqa: E402
     HEAVY_SIZE_MB,
     RUNTIME_DIR,
@@ -27,6 +36,7 @@ from core.telemetry import (  # noqa: E402
     delete_conversation,
     ensure_runtime_dir,
     format_tokens,
+    get_cached_quota,
     launch_agent,
     load_roster,
     maybe_auto_compact,
@@ -214,18 +224,29 @@ def cmd_panel(
     prompt: str | None = None,
     toggle: bool = True,
     quit_panel: bool = False,
+    model: str | None = None,
 ) -> int:
+    model_norm = (model or "").strip().lower() or None
+    model_explicit = model_norm is not None
     if quit_panel:
         if _send_panel_cmd({"action": "quit"}):
             return 0
         _stop_daemon(PANEL_PID, "control_panel.py")
         return 0
     if _is_running(PANEL_PID, "control_panel.py"):
-        if toggle and not agent_id and not conv_id and not prompt:
+        if toggle and not agent_id and not conv_id and not prompt and not model_explicit:
             if _send_panel_cmd({"action": "toggle"}):
                 return 0
         else:
-            if _send_panel_cmd({"action": "show", "tab": tab, "agent": agent_id, "conv": conv_id, "prompt": prompt}):
+            payload = {
+                "action": "show",
+                "tab": tab,
+                "agent": agent_id,
+                "conv": conv_id,
+                "prompt": prompt,
+                "model": model_norm,
+            }
+            if _send_panel_cmd(payload):
                 return 0
     args = ["--tab", tab]
     if agent_id:
@@ -234,6 +255,8 @@ def cmd_panel(
         args += ["--conv", conv_id]
     if prompt:
         args += ["--prompt", prompt]
+    if model_explicit:
+        args += ["--model", model_norm]
     _start_daemon(PANEL_SCRIPT, PANEL_PID, args)
     return 0
 
@@ -278,7 +301,8 @@ def cmd_status(as_json: bool = False) -> int:
     wp_pid = _is_running(WALLPAPER_PID, "openspace_wallpaper.py")
     print(f"=== AGY OpenSpace HQ ===")
     print(f"Fond d'écran : {'ACTIF' if wp_pid else 'inactif'} | Mode démo : {'ON' if snap['demo_mode'] else 'OFF'}")
-    q = ((snap.get("usage") or {}).get("quota") or {})
+    usage = snap.get("usage") or {}
+    q = usage.get("quota") or {}
     if q.get("ok"):
         g = q.get("gemini") or {}
         tp = q.get("third_party") or {}
@@ -291,7 +315,16 @@ def cmd_status(as_json: bool = False) -> int:
         if tp:
             t5 = _fmt_quota_pct(tp.get("five_hour_remaining_pct"))
             t7 = _fmt_quota_pct(tp.get("weekly_remaining_pct"))
-            print(f"Quotas Claude/GPT : 5h {t5} | 7j {t7}")
+            tp5_p = usage.get("third_party_5h_pace") if isinstance(usage.get("third_party_5h_pace"), dict) else {}
+            tp7_p = usage.get("third_party_7d_pace") if isinstance(usage.get("third_party_7d_pace"), dict) else {}
+            p5_txt = f" [{tp5_p['label']}]" if tp5_p.get("pace") not in (None, "unknown") and tp5_p.get("label") else ""
+            p7_txt = f" [{tp7_p['label']}]" if tp7_p.get("pace") not in (None, "unknown") and tp7_p.get("label") else ""
+            print(f"Quotas Claude/GPT : 5h {t5}{p5_txt} | 7j {t7}{p7_txt}")
+    routing = usage.get("routing") if isinstance(usage.get("routing"), dict) else {}
+    if routing:
+        rec_lbl = routing.get("recommended_label") or "—"
+        rec_reason = routing.get("reason") or "unknown"
+        print(f"Routage auto : {rec_lbl} ({rec_reason})")
     print(f"Conversations : {snap['conversation_count']} total | {snap['active_conversation_count']} active(s) | {snap['total_size_mb']} MB")
     print(f"Lourdes (≥ {int(HEAVY_SIZE_MB)} MB inactives) : {snap['heavy_count']}")
     print(f"Contexte ({ctx['focus_title'][:40]}) : {format_tokens(ctx['total_prompt_tokens'])} tokens | Cache : {ctx['cache_hit_pct']:.0f}% | Santé : {ctx['health_label']}")
@@ -414,6 +447,106 @@ def _inspect_hooks_file(hooks_path: Path) -> str:
     return "OK (PostInvocation actif)" if enabled else "OK (désactivé : enabled=false)"
 
 
+def _cmd_account(args: argparse.Namespace) -> int:
+    acmd = args.account_cmd
+    if acmd == "status":
+        st = _accounts.get_account_status()
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+            return 0
+        active_id = st["active_account_id"] or "(aucun)"
+        active_lbl = st["active_account_label"] or active_id
+        mail_txt = f" ({st['email_masked']})" if st.get("email_masked") else ""
+        print(f"Compte actif : {active_lbl}{mail_txt} [slot={active_id}, epoch={st['account_epoch']}]")
+        print(f"Slots enregistrés : {st['slot_count']}")
+        if st["live_token_error"]:
+            tok_txt = f"ERREUR ({st['live_token_error']})"
+        elif not st["live_token_present"]:
+            tok_txt = "absent"
+        elif st["token_matches_active"] is True:
+            tok_txt = f"cohérent (sha256:{st['live_token_sha256_prefix']}…)"
+        elif st["token_matches_active"] is False:
+            tok_txt = f"DIVERGENT (sha256:{st['live_token_sha256_prefix']}…)"
+        else:
+            tok_txt = f"présent non enregistré (sha256:{st['live_token_sha256_prefix']}…)"
+        print(f"Token live : {tok_txt}")
+        if st.get("registry_error"):
+            print(f"Registre coffre : ERREUR ({st['registry_error']})")
+        if st.get("pending_restore_files"):
+            print(f"Sauvegardes en attente : {', '.join(st['pending_restore_files'])} (récupération requise !)")
+        if st.get("blocking_agy_error"):
+            print(f"Processus agy bloquants : ERREUR ({st['blocking_agy_error']})")
+        else:
+            print(f"Processus agy bloquants : {st['blocking_agy_count']}")
+        print(f"Serveur agy : {'ACTIF' if st['server_active'] else 'inactif'} ({st['server_detail']})")
+        print(f"Trousseau système : {'ACTIF' if st['keyring_active'] else 'inactif'} ({st['keyring_detail']})")
+        return 0
+    if acmd == "list":
+        data = _accounts.list_accounts()
+        if args.json:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+            return 0
+        slots = data["slots"]
+        if not slots:
+            print("Aucun compte enregistré. Utilisez : agentic account save <slot_id> --label \"...\"")
+            return 0
+        for s in slots:
+            mark = "●" if s["is_active"] else "○"
+            tok = "ok" if s["has_token"] else "sans-token"
+            mail = f"  {s['email_masked']}" if s.get("email_masked") else ""
+            g5 = _fmt_quota_pct(s.get("gemini_5h_pct"))
+            t5 = _fmt_quota_pct(s.get("tp_5h_pct"))
+            print(f"{mark} {s['id']:<16} {s['label']:<20} [{tok}]{mail}  G5h:{g5}  3P5h:{t5}")
+        return 0
+    if acmd == "save":
+        ok, msg = _accounts.save_current_account(
+            args.slot_id,
+            label=args.label or "",
+            allow_identity_overwrite=bool(args.force),
+        )
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if acmd == "add":
+        ok, msg = _accounts.add_account(
+            args.slot_id,
+            label=args.label or "",
+            no_browser=bool(args.no_browser),
+            force_close=bool(args.force_close),
+        )
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if acmd == "switch":
+        ok, msg = _accounts.switch_account(args.slot_id, refresh=bool(args.refresh))
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if acmd == "remove":
+        ok, msg = _accounts.remove_account(args.slot_id)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if acmd == "logout":
+        if not args.yes:
+            print(
+                "Attention : 'agy logout' révoque probablement le refresh token côté serveur, "
+                "y compris pour la copie sauvegardée dans le coffre.",
+                file=sys.stderr,
+            )
+            if not sys.stdin.isatty():
+                print("Annulé (relancez avec --yes pour confirmer).", file=sys.stderr)
+                return 1
+            try:
+                ans = input("Confirmer la déconnexion ? [o/N] ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print("\nAnnulé.", file=sys.stderr)
+                return 1
+            if ans not in ("o", "oui", "y", "yes"):
+                print("Annulé.")
+                return 1
+        ok, msg = _accounts.logout_current_account()
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    return 1
+
+
 def cmd_doctor() -> int:
     roster = load_roster()
     agent_dir = Path.home() / ".gemini" / "config" / "agents"
@@ -426,6 +559,55 @@ def cmd_doctor() -> int:
     print(f"Hook télémétrie global : {_inspect_hooks_file(hooks_path)}")
     wp_pid = _is_running(WALLPAPER_PID, "openspace_wallpaper.py")
     print(f"Wallpaper PID : {wp_pid or 'arrêté'}")
+    # Read-only model routing diagnostics
+    default_label = read_settings_default_model()
+    models = get_cached_models()
+    cache_src = "cache" if MODELS_CACHE_PATH.is_file() else "fallback statique"
+    tp_models = [m for m in models if model_provider(m.get("id")) == "third_party"]
+    n_claude = sum(1 for m in tp_models if str(m.get("id") or "").startswith("claude-"))
+    n_gpt = sum(1 for m in tp_models if str(m.get("id") or "").startswith("gpt-"))
+    quota = get_cached_quota()
+    tp_status = get_third_party_status(quota)
+    rec = resolve_effective_model(
+        requested_model="auto",
+        agent_tier="pro",
+        quota=quota,
+        models=models,
+        settings_model_label=default_label,
+    )
+    print(f"Modèle settings.json : {default_label or '(non défini)'}")
+    print(f"Modèles 3P ({cache_src}) : {len(tp_models)} (Claude : {n_claude}, GPT : {n_gpt})")
+    print(
+        f"Quota 3P : {'disponible' if tp_status['available'] else 'indisponible'} "
+        f"({tp_status['reason']}, 5h={_fmt_quota_pct(tp_status['five_hour_remaining_pct'])}, "
+        f"7j={_fmt_quota_pct(tp_status['weekly_remaining_pct'])}, stale={'oui' if tp_status['stale'] else 'non'})"
+    )
+    print(
+        f"Routage auto (pro) : {rec['label']} -> {rec['model'] or 'défaut Gemini'} "
+        f"({rec['fallback_reason'] or 'ok'})"
+    )
+    # Read-only multi-account vault diagnostics (never prints raw token or email)
+    acc = _accounts.get_account_status()
+    acc_active = acc["active_account_id"] or "(aucun)"
+    if acc["live_token_error"]:
+        acc_coh = f"ERREUR ({acc['live_token_error']})"
+    elif not acc["live_token_present"]:
+        acc_coh = "token live absent"
+    elif acc["token_matches_active"] is True:
+        acc_coh = f"OK (sha256:{acc['live_token_sha256_prefix']}…)"
+    elif acc["token_matches_active"] is False:
+        acc_coh = "DIVERGENT"
+    else:
+        acc_coh = "non enregistré"
+    print(f"Multi-comptes (coffre) : {acc['slot_count']} slot(s) | actif : {acc_active} | cohérence : {acc_coh}")
+    if acc.get("registry_error"):
+        print(f"Registre coffre : ERREUR ({acc['registry_error']})")
+    if acc.get("pending_restore_files"):
+        print(f"ALERTE sauvegardes .pending_restore : {', '.join(acc['pending_restore_files'])}")
+    if acc.get("blocking_agy_error"):
+        print(f"Processus agy : ERREUR ({acc['blocking_agy_error']})")
+    print(f"Trousseau système : {'ACTIF' if acc['keyring_active'] else 'inactif'} ({acc['keyring_detail']})")
+    print(f"Serveur agy : {'ACTIF' if acc['server_active'] else 'inactif'} ({acc['server_detail']})")
     return 0 if not missing else 1
 
 
@@ -436,17 +618,20 @@ def main() -> int:
     p_ceo = sub.add_parser("ceo", help="Ouvrir Aria Vance (CEO) dans l'interface intégrée")
     p_ceo.add_argument("prompt", nargs="*", help="Demande initiale optionnelle")
     p_ceo.add_argument("--tty", action="store_true", help="Ouvrir dans Kitty au lieu de l'interface")
+    p_ceo.add_argument("--model", default=None, help="Modèle : auto, gemini ou ID explicite")
 
     p_agent = sub.add_parser("agent", help="Ouvrir un agent spécialisé dans l'interface intégrée")
     p_agent.add_argument("agent_id")
     p_agent.add_argument("prompt", nargs="*")
     p_agent.add_argument("--tty", action="store_true", help="Ouvrir dans Kitty au lieu de l'interface")
+    p_agent.add_argument("--model", default=None, help="Modèle : auto, gemini ou ID explicite")
 
     p_panel = sub.add_parser("panel", help="Ouvrir/basculer le Centre de contrôle Waybar")
-    p_panel.add_argument("--tab", default="chat", choices=["chat", "conversations", "agents", "context", "events"])
+    p_panel.add_argument("--tab", default="chat", choices=["chat", "conversations", "agents", "context", "events", "accounts"])
     p_panel.add_argument("--agent", default=None)
     p_panel.add_argument("--conv", default=None)
     p_panel.add_argument("--prompt", default=None)
+    p_panel.add_argument("--model", default=None, help="Modèle : auto, gemini ou ID explicite")
     p_panel.add_argument("--show", action="store_true", help="Ouvrir sans basculer")
     p_panel.add_argument("--quit", action="store_true", help="Fermer complètement le panneau")
 
@@ -464,6 +649,7 @@ def main() -> int:
     p_res = sub.add_parser("resume", help="Reprendre une conversation dans l'interface intégrée")
     p_res.add_argument("conv_id")
     p_res.add_argument("--tty", action="store_true", help="Reprendre dans Kitty au lieu de l'interface")
+    p_res.add_argument("--model", default=None, help="Modèle : auto, gemini ou ID explicite")
 
     p_ren = sub.add_parser("rename", help="Renommer une conversation (--auto / --reset)")
     p_ren.add_argument("conv_id", help="Identifiant ou préfixe unique de conversation")
@@ -485,6 +671,29 @@ def main() -> int:
     p_del = sub.add_parser("delete", help="Supprimer une conversation")
     p_del.add_argument("conv_id")
 
+    p_acc = sub.add_parser("account", help="Gérer les comptes Google agy (coffre opaque)")
+    acc_sub = p_acc.add_subparsers(dest="account_cmd", required=True)
+    p_acc_st = acc_sub.add_parser("status", help="Afficher l'état du compte actif et des garde-fous")
+    p_acc_st.add_argument("--json", action="store_true")
+    p_acc_ls = acc_sub.add_parser("list", help="Lister les slots de comptes")
+    p_acc_ls.add_argument("--json", action="store_true")
+    p_acc_sv = acc_sub.add_parser("save", help="Enregistrer le compte live actuel dans un slot")
+    p_acc_sv.add_argument("slot_id")
+    p_acc_sv.add_argument("--label", default="")
+    p_acc_sv.add_argument("--force", action="store_true", help="Autoriser l'écrasement d'identité ou un doublon")
+    p_acc_ad = acc_sub.add_parser("add", help="Ajouter un nouveau compte sans appeler agy logout")
+    p_acc_ad.add_argument("slot_id")
+    p_acc_ad.add_argument("--label", default="")
+    p_acc_ad.add_argument("--no-browser", action="store_true")
+    p_acc_ad.add_argument("--force-close", action="store_true", help="Ferme de force les sessions agy actives avant d'ajouter le compte")
+    p_acc_sw = acc_sub.add_parser("switch", help="Basculer atomiquement vers un slot")
+    p_acc_sw.add_argument("slot_id")
+    p_acc_sw.add_argument("--refresh", action="store_true")
+    p_acc_rm = acc_sub.add_parser("remove", help="Retirer un slot inactif du coffre")
+    p_acc_rm.add_argument("slot_id")
+    p_acc_lo = acc_sub.add_parser("logout", help="Déconnecter le compte courant via agy logout")
+    p_acc_lo.add_argument("--yes", action="store_true")
+
     sub.add_parser("doctor", help="Vérifier l'installation")
 
     args = parser.parse_args()
@@ -493,19 +702,27 @@ def main() -> int:
     if cmd == "ceo":
         prompt = " ".join(args.prompt).strip() or None
         if args.tty:
-            ok, msg = launch_agent("ceo", prompt)
+            ok, msg = launch_agent("ceo", prompt, model=args.model)
             print(msg)
             return 0 if ok else 1
-        return cmd_panel(tab="chat", agent_id="ceo", prompt=prompt, toggle=False)
+        return cmd_panel(tab="chat", agent_id="ceo", prompt=prompt, toggle=False, model=args.model)
     if cmd == "agent":
         prompt = " ".join(args.prompt).strip() or None
         if args.tty:
-            ok, msg = launch_agent(args.agent_id, prompt)
+            ok, msg = launch_agent(args.agent_id, prompt, model=args.model)
             print(msg)
             return 0 if ok else 1
-        return cmd_panel(tab="chat", agent_id=args.agent_id, prompt=prompt, toggle=False)
+        return cmd_panel(tab="chat", agent_id=args.agent_id, prompt=prompt, toggle=False, model=args.model)
     if cmd == "panel":
-        return cmd_panel(tab=args.tab, agent_id=args.agent, conv_id=args.conv, prompt=args.prompt, toggle=not args.show, quit_panel=args.quit)
+        return cmd_panel(
+            tab=args.tab,
+            agent_id=args.agent,
+            conv_id=args.conv,
+            prompt=args.prompt,
+            toggle=not args.show,
+            quit_panel=args.quit,
+            model=args.model,
+        )
     if cmd == "wallpaper":
         return cmd_wallpaper(args.action)
     if cmd == "demo":
@@ -516,10 +733,10 @@ def main() -> int:
         return cmd_list()
     if cmd == "resume":
         if args.tty:
-            ok, msg = resume_conversation(args.conv_id)
+            ok, msg = resume_conversation(args.conv_id, model=args.model)
             print(msg)
             return 0 if ok else 1
-        return cmd_panel(tab="chat", conv_id=args.conv_id, toggle=False)
+        return cmd_panel(tab="chat", conv_id=args.conv_id, toggle=False, model=args.model)
     if cmd == "rename":
         return cmd_rename(args.conv_id, title=args.title, auto=args.auto, reset=args.reset)
     if cmd == "close":
@@ -550,6 +767,8 @@ def main() -> int:
         ok, msg = delete_conversation(args.conv_id)
         print(msg)
         return 0 if ok else 1
+    if cmd == "account":
+        return _cmd_account(args)
     if cmd == "doctor":
         return cmd_doctor()
     return 0

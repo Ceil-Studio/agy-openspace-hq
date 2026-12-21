@@ -1,0 +1,421 @@
+{
+  "schema_version": 1,
+  "theme": "steampunk-mechanical-lab",
+  "scale": 2,
+  "coord_space": "png_px",
+  "assets": {
+    "gear_brass_lg": {
+      "file": "gear_brass_lg.png",
+      "svg": "svg/gear_brass_lg.svg",
+      "category": "gear",
+      "width": 256,
+      "height": 256,
+      "logical_width": 128.0,
+      "logical_height": 128.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 70672,
+      "pivot": {
+        "x": 128.0,
+        "y": 128.0
+      },
+      "teeth": 12,
+      "spokes": 6,
+      "outer_radius": 116.0,
+      "root_radius": 91.0,
+      "bore_radius": 10.5,
+      "material": "brass"
+    },
+    "gear_brass_md": {
+      "file": "gear_brass_md.png",
+      "svg": "svg/gear_brass_md.svg",
+      "category": "gear",
+      "width": 192,
+      "height": 192,
+      "logical_width": 96.0,
+      "logical_height": 96.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 45327,
+      "pivot": {
+        "x": 96.0,
+        "y": 96.0
+      },
+      "teeth": 10,
+      "spokes": 5,
+      "outer_radius": 86.0,
+      "root_radius": 66.0,
+      "bore_radius": 8.0,
+      "material": "brass"
+    },
+    "gear_copper_sm": {
+      "file": "gear_copper_sm.png",
+      "svg": "svg/gear_copper_sm.svg",
+      "category": "gear",
+      "width": 128,
+      "height": 128,
+      "logical_width": 64.0,
+      "logical_height": 64.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 17416,
+      "pivot": {
+        "x": 64.0,
+        "y": 64.0
+      },
+      "teeth": 8,
+      "holes": 4,
+      "outer_radius": 56.0,
+      "root_radius": 41.0,
+      "bore_radius": 6.2,
+      "material": "copper"
+    },
+    "gear_iron_dark": {
+      "file": "gear_iron_dark.png",
+      "svg": "svg/gear_iron_dark.svg",
+      "category": "gear",
+      "width": 192,
+      "height": 192,
+      "logical_width": 96.0,
+      "logical_height": 96.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 41448,
+      "pivot": {
+        "x": 96.0,
+        "y": 96.0
+      },
+      "teeth": 12,
+      "spokes": 6,
+      "outer_radius": 86.0,
+      "root_radius": 65.0,
+      "bore_radius": 8.5,
+      "material": "iron"
+    },
+    "boiler_furnace": {
+      "file": "boiler_furnace.png",
+      "svg": "svg/boiler_furnace.svg",
+      "category": "prop",
+      "width": 220,
+      "height": 280,
+      "logical_width": 110.0,
+      "logical_height": 140.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 42198,
+      "anchor": {
+        "x": 110.0,
+        "y": 250.0
+      },
+      "room_hints": [
+        "dev_core",
+        "context_ops"
+      ]
+    },
+    "alembic_cluster": {
+      "file": "alembic_cluster.png",
+      "svg": "svg/alembic_cluster.svg",
+      "category": "prop",
+      "width": 260,
+      "height": 200,
+      "logical_width": 130.0,
+      "logical_height": 100.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 45662,
+      "anchor": {
+        "x": 136.0,
+        "y": 165.0
+      },
+      "room_hints": [
+        "research_lab"
+      ]
+    },
+    "armillary_sphere": {
+      "file": "armillary_sphere.png",
+      "svg": "svg/armillary_sphere.svg",
+      "category": "prop",
+      "width": 160,
+      "height": 200,
+      "logical_width": 80.0,
+      "logical_height": 100.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 27185,
+      "anchor": {
+        "x": 80.0,
+        "y": 179.0
+      },
+      "room_hints": [
+        "ceo_office",
+        "prompt_lab"
+      ]
+    },
+    "drafting_easel": {
+      "file": "drafting_easel.png",
+      "svg": "svg/drafting_easel.svg",
+      "category": "prop",
+      "width": 200,
+      "height": 180,
+      "logical_width": 100.0,
+      "logical_height": 90.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 29874,
+      "anchor": {
+        "x": 104.0,
+        "y": 152.0
+      },
+      "room_hints": [
+        "prompt_lab"
+      ]
+    },
+    "samovar_set": {
+      "file": "samovar_set.png",
+      "svg": "svg/samovar_set.svg",
+      "category": "prop",
+      "width": 160,
+      "height": 180,
+      "logical_width": 80.0,
+      "logical_height": 90.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 21412,
+      "anchor": {
+        "x": 80.0,
+        "y": 152.0
+      },
+      "room_hints": [
+        "tea_terrace"
+      ]
+    },
+    "vacuum_tube_rack": {
+      "file": "vacuum_tube_rack.png",
+      "svg": "svg/vacuum_tube_rack.svg",
+      "category": "prop",
+      "width": 240,
+      "height": 220,
+      "logical_width": 120.0,
+      "logical_height": 110.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 43839,
+      "anchor": {
+        "x": 120.0,
+        "y": 177.0
+      },
+      "room_hints": [
+        "review_arena"
+      ]
+    },
+    "gauge_console": {
+      "file": "gauge_console.png",
+      "svg": "svg/gauge_console.svg",
+      "category": "prop",
+      "width": 260,
+      "height": 180,
+      "logical_width": 130.0,
+      "logical_height": 90.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 40165,
+      "anchor": {
+        "x": 130.0,
+        "y": 152.0
+      },
+      "room_hints": [
+        "review_arena",
+        "usage_obs"
+      ]
+    },
+    "clockwork_bot": {
+      "file": "clockwork_bot.png",
+      "svg": "svg/clockwork_bot.svg",
+      "category": "prop",
+      "width": 110,
+      "height": 130,
+      "logical_width": 55.0,
+      "logical_height": 65.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 12465,
+      "anchor": {
+        "x": 55.0,
+        "y": 117.0
+      },
+      "room_hints": [
+        "dev_core",
+        "review_arena",
+        "usage_obs"
+      ]
+    },
+    "wall_clock_brass": {
+      "file": "wall_clock_brass.png",
+      "svg": "svg/wall_clock_brass.svg",
+      "category": "prop",
+      "width": 140,
+      "height": 140,
+      "logical_width": 70.0,
+      "logical_height": 70.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 25326,
+      "anchor": {
+        "x": 70.0,
+        "y": 74.0
+      },
+      "dial_center": {
+        "x": 70.0,
+        "y": 74.0
+      },
+      "dial_radius": 42.0,
+      "room_hints": [
+        "ceo_office"
+      ]
+    },
+    "steam_puff_a": {
+      "file": "steam_puff_a.png",
+      "svg": "svg/steam_puff_a.svg",
+      "category": "effect",
+      "width": 128,
+      "height": 128,
+      "logical_width": 64.0,
+      "logical_height": 64.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 14086,
+      "anchor": {
+        "x": 52.0,
+        "y": 108.0
+      }
+    },
+    "steam_puff_b": {
+      "file": "steam_puff_b.png",
+      "svg": "svg/steam_puff_b.svg",
+      "category": "effect",
+      "width": 128,
+      "height": 128,
+      "logical_width": 64.0,
+      "logical_height": 64.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 15139,
+      "anchor": {
+        "x": 64.0,
+        "y": 82.0
+      }
+    },
+    "hud_boiler_bar": {
+      "file": "hud_boiler_bar.png",
+      "svg": "svg/hud_boiler_bar.svg",
+      "category": "hud",
+      "width": 900,
+      "height": 136,
+      "logical_width": 450.0,
+      "logical_height": 68.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 48015,
+      "dial_center": {
+        "x": 94.0,
+        "y": 68.0
+      },
+      "dial_outer_radius": 50.0,
+      "dial_inner_radius": 38.0,
+      "dial_sweep_deg": {
+        "start": -225.0,
+        "end": 45.0
+      },
+      "sight_glass_rect": {
+        "x": 240.0,
+        "y": 52.0,
+        "w": 470.0,
+        "h": 32.0
+      }
+    },
+    "hud_tube_bank": {
+      "file": "hud_tube_bank.png",
+      "svg": "svg/hud_tube_bank.svg",
+      "category": "hud",
+      "width": 900,
+      "height": 136,
+      "logical_width": 450.0,
+      "logical_height": 68.0,
+      "scale": 2,
+      "coord_space": "png_px",
+      "bytes": 37316,
+      "dial_center": {
+        "x": 94.0,
+        "y": 68.0
+      },
+      "dial_outer_radius": 50.0,
+      "dial_inner_radius": 38.0,
+      "dial_sweep_deg": {
+        "start": -225.0,
+        "end": 45.0
+      },
+      "tubes": [
+        {
+          "index": 0,
+          "role": "gemini_5h",
+          "center_x": 265.0,
+          "center_y": 52.0,
+          "bulb_top_y": 18.0,
+          "bulb_bottom_y": 86.0,
+          "bulb_radius": 25.5,
+          "glow_rx": 34.0,
+          "glow_ry": 38.0,
+          "base_y": 86.0
+        },
+        {
+          "index": 1,
+          "role": "gemini_7d",
+          "center_x": 395.0,
+          "center_y": 52.0,
+          "bulb_top_y": 18.0,
+          "bulb_bottom_y": 86.0,
+          "bulb_radius": 25.5,
+          "glow_rx": 34.0,
+          "glow_ry": 38.0,
+          "base_y": 86.0
+        },
+        {
+          "index": 2,
+          "role": "third_party_5h",
+          "center_x": 525.0,
+          "center_y": 52.0,
+          "bulb_top_y": 18.0,
+          "bulb_bottom_y": 86.0,
+          "bulb_radius": 25.5,
+          "glow_rx": 34.0,
+          "glow_ry": 38.0,
+          "base_y": 86.0
+        },
+        {
+          "index": 3,
+          "role": "third_party_7d",
+          "center_x": 655.0,
+          "center_y": 52.0,
+          "bulb_top_y": 18.0,
+          "bulb_bottom_y": 86.0,
+          "bulb_radius": 25.5,
+          "glow_rx": 34.0,
+          "glow_ry": 38.0,
+          "base_y": 86.0
+        },
+        {
+          "index": 4,
+          "role": "cache_pct",
+          "center_x": 785.0,
+          "center_y": 52.0,
+          "bulb_top_y": 18.0,
+          "bulb_bottom_y": 86.0,
+          "bulb_radius": 25.5,
+          "glow_rx": 34.0,
+          "glow_ry": 38.0,
+          "base_y": 86.0
+        }
+      ]
+    }
+  }
+}

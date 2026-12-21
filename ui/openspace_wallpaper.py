@@ -152,6 +152,8 @@ class OpenSpaceWallpaper:
         self._refresh_inflight = False
         self._refresh_pending = False
         self._refresh_pending_force = False
+        self._quota_refresh_lock = threading.Lock()
+        self._quota_refresh_inflight = False
         self._occ_inflight = False
         self._occ_pending = False
         self._occ_debounce_id: int | None = None
@@ -234,6 +236,7 @@ class OpenSpaceWallpaper:
         quota = usage.get("quota", {}) or {}
         gem = quota.get("gemini", {}) or {}
         tp = quota.get("third_party", {}) or {}
+        routing = usage.get("routing") if isinstance(usage.get("routing"), dict) else {}
         agents_sig = tuple(
             (aid, rec.get("status"), rec.get("task"), rec.get("source", "inferred"))
             for aid, rec in sorted((snap.get("agents") or {}).items())
@@ -266,6 +269,13 @@ class OpenSpaceWallpaper:
             int(usage.get("last_7d_tokens", 0)),
             _pace_sig(usage.get("gemini_5h_pace")),
             _pace_sig(usage.get("gemini_7d_pace")),
+            _pace_sig(usage.get("third_party_5h_pace")),
+            _pace_sig(usage.get("third_party_7d_pace")),
+            (
+                str(routing.get("provider") or ""),
+                bool(routing.get("available", False)),
+                str(routing.get("reason") or ""),
+            ) if routing else None,
             int(usage.get("subagent_calls", 0) or 0),
         )
 
@@ -299,7 +309,7 @@ class OpenSpaceWallpaper:
 
         cr.save()
         if ox > 0.5 or oy > 0.5:
-            cr.set_source_rgb(0.05, 0.05, 0.09)
+            cr.set_source_rgb(0.067, 0.043, 0.031)
             cr.paint()
         cr.translate(ox, oy)
         cr.scale(fit, fit)
@@ -558,13 +568,38 @@ class OpenSpaceWallpaper:
         return True
 
     def _schedule_quota_refresh(self) -> bool:
+        if self._stop_event.is_set():
+            return False
+        with self._quota_refresh_lock:
+            if self._quota_refresh_inflight:
+                return True
+            self._quota_refresh_inflight = True
+
         def _worker() -> None:
             try:
-                from core.telemetry import refresh_account_quota
-                refresh_account_quota(force=False)
-            except Exception:
-                pass
-        threading.Thread(target=_worker, daemon=True).start()
+                if self._stop_event.is_set():
+                    return
+                try:
+                    from core.telemetry import refresh_account_quota
+                    refresh_account_quota(force=False)
+                except Exception:
+                    pass
+                if self._stop_event.is_set():
+                    return
+                try:
+                    from core.model_router import refresh_available_models
+                    refresh_available_models(force=False)
+                except Exception:
+                    pass
+            finally:
+                with self._quota_refresh_lock:
+                    self._quota_refresh_inflight = False
+
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            with self._quota_refresh_lock:
+                self._quota_refresh_inflight = False
         return True
 
     def _schedule_auto_compact(self) -> bool:

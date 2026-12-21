@@ -1,0 +1,361 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="110" viewBox="0 0 240 220" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+
+    <!-- Brushed brass -->
+    <linearGradient id="brass-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7dc96"/>
+      <stop offset="28%" stop-color="#e3b65e"/>
+      <stop offset="56%" stop-color="#b98133"/>
+      <stop offset="82%" stop-color="#7c4e1f"/>
+      <stop offset="100%" stop-color="#4f2f12"/>
+    </linearGradient>
+    <linearGradient id="brass-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#663e18"/>
+      <stop offset="18%" stop-color="#c9933f"/>
+      <stop offset="34%" stop-color="#f4d88c"/>
+      <stop offset="48%" stop-color="#fff0bc"/>
+      <stop offset="64%" stop-color="#c8913c"/>
+      <stop offset="86%" stop-color="#7a4c1d"/>
+      <stop offset="100%" stop-color="#472a0f"/>
+    </linearGradient>
+    <linearGradient id="brass-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6d441b"/>
+      <stop offset="20%" stop-color="#dfa952"/>
+      <stop offset="36%" stop-color="#fae29e"/>
+      <stop offset="52%" stop-color="#c8913b"/>
+      <stop offset="80%" stop-color="#73481c"/>
+      <stop offset="100%" stop-color="#44270d"/>
+    </linearGradient>
+    <radialGradient id="brass-rad" cx="38%" cy="34%" r="72%">
+      <stop offset="0%" stop-color="#ffefb5"/>
+      <stop offset="26%" stop-color="#ecc267"/>
+      <stop offset="58%" stop-color="#bc8332"/>
+      <stop offset="84%" stop-color="#7a4c1d"/>
+      <stop offset="100%" stop-color="#4a2b10"/>
+    </radialGradient>
+    <radialGradient id="brass-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#f6da8f"/>
+      <stop offset="34%" stop-color="#d49e47"/>
+      <stop offset="60%" stop-color="#9e6b27"/>
+      <stop offset="78%" stop-color="#e5b861"/>
+      <stop offset="92%" stop-color="#b47d30"/>
+      <stop offset="100%" stop-color="#6f451a"/>
+    </radialGradient>
+    <radialGradient id="brass-gold-rad" cx="35%" cy="30%" r="74%">
+      <stop offset="0%" stop-color="#fff6cf"/>
+      <stop offset="22%" stop-color="#f4cf74"/>
+      <stop offset="54%" stop-color="#cc9138"/>
+      <stop offset="84%" stop-color="#80501b"/>
+      <stop offset="100%" stop-color="#4b2c0d"/>
+    </radialGradient>
+
+    <!-- Burnished copper -->
+    <linearGradient id="copper-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2b580"/>
+      <stop offset="30%" stop-color="#cf7b46"/>
+      <stop offset="62%" stop-color="#964924"/>
+      <stop offset="88%" stop-color="#5d2a13"/>
+      <stop offset="100%" stop-color="#3a190a"/>
+    </linearGradient>
+    <linearGradient id="copper-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#47200f"/>
+      <stop offset="18%" stop-color="#b06033"/>
+      <stop offset="36%" stop-color="#efa974"/>
+      <stop offset="48%" stop-color="#f9cba0"/>
+      <stop offset="64%" stop-color="#b66436"/>
+      <stop offset="85%" stop-color="#683117"/>
+      <stop offset="100%" stop-color="#38180a"/>
+    </linearGradient>
+    <linearGradient id="copper-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4c2210"/>
+      <stop offset="16%" stop-color="#b86637"/>
+      <stop offset="32%" stop-color="#f1b07b"/>
+      <stop offset="44%" stop-color="#fad0a8"/>
+      <stop offset="62%" stop-color="#ac5c30"/>
+      <stop offset="86%" stop-color="#5f2c14"/>
+      <stop offset="100%" stop-color="#331509"/>
+    </linearGradient>
+    <radialGradient id="copper-rad" cx="38%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#facda3"/>
+      <stop offset="30%" stop-color="#dc8851"/>
+      <stop offset="64%" stop-color="#994b25"/>
+      <stop offset="100%" stop-color="#4b2210"/>
+    </radialGradient>
+    <radialGradient id="copper-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#f2b882"/>
+      <stop offset="36%" stop-color="#c97440"/>
+      <stop offset="64%" stop-color="#8b4220"/>
+      <stop offset="84%" stop-color="#d8864e"/>
+      <stop offset="100%" stop-color="#5b2812"/>
+    </radialGradient>
+
+    <!-- Forged dark iron / steel -->
+    <linearGradient id="iron-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c726b"/>
+      <stop offset="32%" stop-color="#524943"/>
+      <stop offset="68%" stop-color="#302a26"/>
+      <stop offset="100%" stop-color="#191513"/>
+    </linearGradient>
+    <linearGradient id="iron-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1b1715"/>
+      <stop offset="22%" stop-color="#4e4640"/>
+      <stop offset="40%" stop-color="#786e66"/>
+      <stop offset="56%" stop-color="#47403b"/>
+      <stop offset="84%" stop-color="#26211e"/>
+      <stop offset="100%" stop-color="#141110"/>
+    </linearGradient>
+    <linearGradient id="iron-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#211d1a"/>
+      <stop offset="24%" stop-color="#6b625c"/>
+      <stop offset="42%" stop-color="#857b73"/>
+      <stop offset="62%" stop-color="#3d3631"/>
+      <stop offset="100%" stop-color="#181412"/>
+    </linearGradient>
+    <radialGradient id="iron-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#7b7066"/>
+      <stop offset="36%" stop-color="#4f4640"/>
+      <stop offset="64%" stop-color="#2a2421"/>
+      <stop offset="82%" stop-color="#615750"/>
+      <stop offset="100%" stop-color="#241f1c"/>
+    </radialGradient>
+
+    <!-- Mahogany & oak wood -->
+    <linearGradient id="mahog-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9a603a"/>
+      <stop offset="36%" stop-color="#714023"/>
+      <stop offset="72%" stop-color="#4a2815"/>
+      <stop offset="100%" stop-color="#2d170b"/>
+    </linearGradient>
+    <linearGradient id="mahog-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#331a0d"/>
+      <stop offset="26%" stop-color="#7e4a2a"/>
+      <stop offset="46%" stop-color="#9d633b"/>
+      <stop offset="68%" stop-color="#5d341c"/>
+      <stop offset="100%" stop-color="#2b160b"/>
+    </linearGradient>
+    <linearGradient id="oak-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c9935b"/>
+      <stop offset="40%" stop-color="#9d6838"/>
+      <stop offset="76%" stop-color="#6d4320"/>
+      <stop offset="100%" stop-color="#422611"/>
+    </linearGradient>
+    <linearGradient id="oak-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d5a16a"/>
+      <stop offset="55%" stop-color="#ab7440"/>
+      <stop offset="100%" stop-color="#7b4d26"/>
+    </linearGradient>
+
+    <!-- Parchment, dial ivory, porcelain, blueprint -->
+    <radialGradient id="dial-face" cx="44%" cy="38%" r="64%">
+      <stop offset="0%" stop-color="#fff9e8"/>
+      <stop offset="58%" stop-color="#f0dfba"/>
+      <stop offset="86%" stop-color="#cfb280"/>
+      <stop offset="100%" stop-color="#a28050"/>
+    </radialGradient>
+    <linearGradient id="parchment-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbf0d1"/>
+      <stop offset="58%" stop-color="#e5cb99"/>
+      <stop offset="100%" stop-color="#b89660"/>
+    </linearGradient>
+    <linearGradient id="porcelain-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fffaf0"/>
+      <stop offset="52%" stop-color="#ece0ca"/>
+      <stop offset="100%" stop-color="#b8a184"/>
+    </linearGradient>
+    <linearGradient id="blueprint-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e9bc2"/>
+      <stop offset="48%" stop-color="#2c698c"/>
+      <stop offset="100%" stop-color="#19415c"/>
+    </linearGradient>
+    <radialGradient id="globe-teal" cx="38%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#6fa5a4"/>
+      <stop offset="44%" stop-color="#3c6d71"/>
+      <stop offset="82%" stop-color="#213f44"/>
+      <stop offset="100%" stop-color="#14272b"/>
+    </radialGradient>
+
+    <!-- Red painted valve / ruby -->
+    <radialGradient id="valve-red" cx="36%" cy="32%" r="70%">
+      <stop offset="0%" stop-color="#eb6d50"/>
+      <stop offset="45%" stop-color="#b23523"/>
+      <stop offset="100%" stop-color="#5e170e"/>
+    </radialGradient>
+
+    <!-- Translucent glass -->
+    <linearGradient id="glass-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2a1f16" stop-opacity="0.34"/>
+      <stop offset="18%" stop-color="#fff4d8" stop-opacity="0.34"/>
+      <stop offset="30%" stop-color="#fffbf0" stop-opacity="0.10"/>
+      <stop offset="68%" stop-color="#d8e8e6" stop-opacity="0.14"/>
+      <stop offset="88%" stop-color="#fff0cb" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1e1510" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="glass-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1b120d" stop-opacity="0.50"/>
+      <stop offset="22%" stop-color="#fff5db" stop-opacity="0.36"/>
+      <stop offset="45%" stop-color="#e5caa0" stop-opacity="0.10"/>
+      <stop offset="82%" stop-color="#2e1e12" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#150d09" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Warm glowing lights & liquids -->
+    <radialGradient id="fire-core" cx="50%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#fffbe0"/>
+      <stop offset="28%" stop-color="#ffd15e"/>
+      <stop offset="56%" stop-color="#eb781e"/>
+      <stop offset="84%" stop-color="#9e2a0c"/>
+      <stop offset="100%" stop-color="#451208"/>
+    </radialGradient>
+    <radialGradient id="glow-amber" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff4c4" stop-opacity="0.95"/>
+      <stop offset="32%" stop-color="#ffc34d" stop-opacity="0.62"/>
+      <stop offset="68%" stop-color="#e07419" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#c44e0c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-amber-soft" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffeaa8" stop-opacity="0.55"/>
+      <stop offset="48%" stop-color="#e89a38" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#b85c14" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="liquid-amber" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#fff0a6"/>
+      <stop offset="38%" stop-color="#f2a230"/>
+      <stop offset="78%" stop-color="#b35614"/>
+      <stop offset="100%" stop-color="#692a0a"/>
+    </radialGradient>
+    <radialGradient id="liquid-emerald" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#d2ffcf"/>
+      <stop offset="36%" stop-color="#58cf7a"/>
+      <stop offset="78%" stop-color="#207d4b"/>
+      <stop offset="100%" stop-color="#104229"/>
+    </radialGradient>
+    <radialGradient id="liquid-violet" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#f4d4ff"/>
+      <stop offset="36%" stop-color="#bc68e6"/>
+      <stop offset="78%" stop-color="#6f2f96"/>
+      <stop offset="100%" stop-color="#3c1657"/>
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#d9ffdc" stop-opacity="0.90"/>
+      <stop offset="42%" stop-color="#48c973" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#1c7840" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f7dcff" stop-opacity="0.88"/>
+      <stop offset="42%" stop-color="#b862e3" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#5d2480" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-ruby" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd9cc" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#e34d36" stop-opacity="0.50"/>
+      <stop offset="100%" stop-color="#7d160e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadow-ground" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#120905" stop-opacity="0.52"/>
+      <stop offset="65%" stop-color="#120905" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#120905" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="steam-grad" cx="42%" cy="34%" r="64%">
+      <stop offset="0%" stop-color="#fffaf0" stop-opacity="0.96"/>
+      <stop offset="46%" stop-color="#eedec1" stop-opacity="0.86"/>
+      <stop offset="78%" stop-color="#ccb089" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#9e7f5d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="steam-shade" cx="55%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#c4a67f" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#a88862" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#8f704e" stop-opacity="0"/>
+    </radialGradient>
+    
+</defs>
+
+    <ellipse cx="120" cy="177" rx="98" ry="25" fill="url(#shadow-ground)" opacity="0.8"/>
+
+    <!-- Isometric riveted iron & mahogany rack console -->
+    <polygon points="22,128 120,174 120,200 22,154" fill="url(#mahog-lin)" stroke="#1b120d" stroke-width="2.6"/>
+    <polygon points="120,174 218,128 218,154 120,200" fill="#3d2213" stroke="#1b120d" stroke-width="2.6"/>
+    <polygon points="22,128 120,82 218,128 120,174" fill="url(#iron-horiz)" stroke="#1b120d" stroke-width="2.5"/>
+    <!-- Inner brass deck trim -->
+    <polygon points="32,128 120,88 208,128 120,167"
+             fill="none" stroke="url(#brass-horiz)" stroke-width="2.0"/>
+
+    <!-- Front-left panel switches, vent louvers & copper jumper wire -->
+    <polygon points="34,142 108,176 108,189 34,155" fill="url(#iron-lin)" stroke="#1b120d" stroke-width="1.8"/>
+    <!-- Pilot jewel lamps (emerald, amber, ruby) -->
+    <circle cx="48" cy="153" r="4.2" fill="url(#glow-emerald)" stroke="#1b120d" stroke-width="1.3"/>
+    <circle cx="62" cy="159.5" r="4.2" fill="#ffc44d" stroke="#1b120d" stroke-width="1.3"/>
+    <circle cx="76" cy="166" r="4.2" fill="#e6533c" stroke="#1b120d" stroke-width="1.3"/>
+    <!-- Knife toggle switches -->
+    <line x1="90" y1="176" x2="94" y2="165" stroke="#1b120d" stroke-width="3.6"/>
+    <line x1="90" y1="176" x2="94" y2="165" stroke="url(#brass-horiz)" stroke-width="1.8"/>
+    <circle cx="94" cy="165" r="2.6" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="1.0"/>
+    <!-- Side vent louvers on right face -->
+    <line x1="138" y1="172" x2="202" y2="142" stroke="#1b120d" stroke-width="2.2" opacity="0.65"/><line x1="138" y1="177" x2="202" y2="147" stroke="#1b120d" stroke-width="2.2" opacity="0.65"/><line x1="138" y1="182" x2="202" y2="152" stroke="#1b120d" stroke-width="2.2" opacity="0.65"/><line x1="138" y1="187" x2="202" y2="157" stroke="#1b120d" stroke-width="2.2" opacity="0.65"/>
+    <!-- Corner rivets -->
+    <g><circle cx="29.5" cy="134.64" r="2.1" fill="#120905" opacity="0.45"/><circle cx="29" cy="134" r="2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="28.36" cy="133.36" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    <g><circle cx="114.5" cy="174.64" r="2.1" fill="#120905" opacity="0.45"/><circle cx="114" cy="174" r="2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="113.36" cy="173.36" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    <g><circle cx="211.5" cy="134.64" r="2.1" fill="#120905" opacity="0.45"/><circle cx="211" cy="134" r="2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="210.36" cy="133.36" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    <g><circle cx="120.5" cy="92.64" r="2.1" fill="#120905" opacity="0.45"/><circle cx="120" cy="92" r="2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="119.36" cy="91.36" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+
+    <!-- Coiled copper jumper wire along front-left deck -->
+    <path d="M 50 137 C 56 149 78 158 96 156 C 110 154 114 146 122 148"
+          fill="none" stroke="#1b120d" stroke-width="4.4"/>
+    <path d="M 50 137 C 56 149 78 158 96 156 C 110 154 114 146 122 148"
+          fill="none" stroke="url(#copper-horiz)" stroke-width="2.2"/>
+    <!-- Three glowing bell vacuum tubes staggered in iso depth -->
+    <ellipse cx="120" cy="69.84" rx="46.23" ry="57.04" fill="url(#glow-amber)" opacity="0.45"/>
+<ellipse cx="120" cy="118" rx="27" ry="8.5" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="2.2"/>
+<rect x="95.5" y="104" width="49" height="13" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="2.1"/>
+<ellipse cx="120" cy="104" rx="24.5" ry="6.2" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="1.9"/>
+<path d="M 98.5 104 L 98.5 43.5 A 21.5 21.5 0 0 1 141.5 43.5 L 141.5 104 Z" fill="#2e1e12" opacity="0.72"/>
+<ellipse cx="120" cy="71.68" rx="15.48" ry="31.28" fill="url(#glow-amber)" opacity="0.95"/>
+<rect x="107.96" y="40.27" width="24.08" height="53.36" rx="3" fill="none" stroke="#423226" stroke-width="1.6" opacity="0.75"/>
+<ellipse cx="120" cy="41.78" rx="12.47" ry="3.2" fill="#6b5c4d" stroke="#1b120d" stroke-width="1.1"/>
+<line x1="113.98" y1="41.78" x2="113.98" y2="100" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<line x1="126.02" y1="41.78" x2="126.02" y2="100" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<path d="M 115 101 L 115 86.4 C 111 75.36 129 71.68 120 62.48 C 112 55.12 128 51.44 125 86.4 L 125 101" fill="none" stroke="#ff9d24" stroke-width="3.4" opacity="0.88"/>
+<path d="M 116.5 84.56 C 113 74.44 127 70.76 120 61.56 C 114 55.12 126 52.36 123.5 84.56" fill="none" stroke="#fff9d6" stroke-width="1.8" opacity="0.95"/>
+<path d="M 98.5 104 L 98.5 43.5 A 21.5 21.5 0 0 1 141.5 43.5 L 141.5 104 Z" fill="url(#glass-vert)" stroke="#1b120d" stroke-width="2.4"/>
+<path d="M 114 23 L 117 15 L 123 15 L 126 23 Z" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="1.6"/>
+<path d="M 104 94 L 104 45.5 A 16 16 0 0 1 116 30" fill="none" stroke="#ffffff" stroke-width="3.0" opacity="0.62"/>
+<g><circle cx="100.95" cy="112.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="100.5" cy="112" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="99.92" cy="111.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="120.45" cy="115.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="120" cy="115" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="119.42" cy="114.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="139.95" cy="112.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="139.5" cy="112" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="138.92" cy="111.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    <ellipse cx="74" cy="95.6" rx="41.92" ry="49.6" fill="url(#glow-amber)" opacity="0.41"/>
+<ellipse cx="74" cy="138" rx="25" ry="8.5" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="2.2"/>
+<rect x="51.5" y="124" width="45" height="13" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="2.1"/>
+<ellipse cx="74" cy="124" rx="22.5" ry="6.2" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="1.9"/>
+<path d="M 54.5 124 L 54.5 73.5 A 19.5 19.5 0 0 1 93.5 73.5 L 93.5 124 Z" fill="#2e1e12" opacity="0.72"/>
+<ellipse cx="74" cy="97.2" rx="14.04" ry="27.2" fill="url(#glow-amber)" opacity="0.87"/>
+<rect x="63.08" y="70.58" width="21.84" height="46.4" rx="3" fill="none" stroke="#423226" stroke-width="1.6" opacity="0.75"/>
+<ellipse cx="74" cy="71.94" rx="11.31" ry="3.2" fill="#6b5c4d" stroke="#1b120d" stroke-width="1.1"/>
+<line x1="68.54" y1="71.94" x2="68.54" y2="120" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<line x1="79.46" y1="71.94" x2="79.46" y2="120" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<path d="M 69 121 L 69 110 C 65 100.4 83 97.2 74 89.2 C 66 82.8 82 79.6 79 110 L 79 121" fill="none" stroke="#ff9d24" stroke-width="3.4" opacity="0.81"/>
+<path d="M 70.5 108.4 C 67 99.6 81 96.4 74 88.4 C 68 82.8 80 80.4 77.5 108.4" fill="none" stroke="#fff9d6" stroke-width="1.8" opacity="0.87"/>
+<path d="M 54.5 124 L 54.5 73.5 A 19.5 19.5 0 0 1 93.5 73.5 L 93.5 124 Z" fill="url(#glass-vert)" stroke="#1b120d" stroke-width="2.4"/>
+<path d="M 68 55 L 71 47 L 77 47 L 80 55 Z" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="1.6"/>
+<path d="M 60 114 L 60 75.5 A 14 14 0 0 1 70 62" fill="none" stroke="#ffffff" stroke-width="3.0" opacity="0.62"/>
+<g><circle cx="56.95" cy="132.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="56.5" cy="132" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="55.92" cy="131.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="74.45" cy="135.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="74" cy="135" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="73.42" cy="134.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="91.95" cy="132.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="91.5" cy="132" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="90.92" cy="131.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    <ellipse cx="166" cy="94.64" rx="41.92" ry="50.84" fill="url(#glow-amber)" opacity="0.43"/>
+<ellipse cx="166" cy="138" rx="25" ry="8.5" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="2.2"/>
+<rect x="143.5" y="124" width="45" height="13" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="2.1"/>
+<ellipse cx="166" cy="124" rx="22.5" ry="6.2" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="1.9"/>
+<path d="M 146.5 124 L 146.5 71.5 A 19.5 19.5 0 0 1 185.5 71.5 L 185.5 124 Z" fill="#2e1e12" opacity="0.72"/>
+<ellipse cx="166" cy="96.28" rx="14.04" ry="27.88" fill="url(#glow-amber)" opacity="0.91"/>
+<rect x="155.08" y="68.58" width="21.84" height="47.56" rx="3" fill="none" stroke="#423226" stroke-width="1.6" opacity="0.75"/>
+<ellipse cx="166" cy="69.94" rx="11.31" ry="3.2" fill="#6b5c4d" stroke="#1b120d" stroke-width="1.1"/>
+<line x1="160.54" y1="69.94" x2="160.54" y2="120" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<line x1="171.46" y1="69.94" x2="171.46" y2="120" stroke="#38281c" stroke-width="1.0" opacity="0.65"/>
+<path d="M 161 121 L 161 109.4 C 157 99.56 175 96.28 166 88.08 C 158 81.52 174 78.24 171 109.4 L 171 121" fill="none" stroke="#ff9d24" stroke-width="3.4" opacity="0.84"/>
+<path d="M 162.5 107.76 C 159 98.74 173 95.46 166 87.26 C 160 81.52 172 79.06 169.5 107.76" fill="none" stroke="#fff9d6" stroke-width="1.8" opacity="0.91"/>
+<path d="M 146.5 124 L 146.5 71.5 A 19.5 19.5 0 0 1 185.5 71.5 L 185.5 124 Z" fill="url(#glass-vert)" stroke="#1b120d" stroke-width="2.4"/>
+<path d="M 160 53 L 163 45 L 169 45 L 172 53 Z" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="1.6"/>
+<path d="M 152 114 L 152 73.5 A 14 14 0 0 1 162 60" fill="none" stroke="#ffffff" stroke-width="3.0" opacity="0.62"/>
+<g><circle cx="148.95" cy="132.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="148.5" cy="132" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="147.92" cy="131.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="166.45" cy="135.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="166" cy="135" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="165.42" cy="134.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+<g><circle cx="183.95" cy="132.58" r="1.89" fill="#120905" opacity="0.45"/><circle cx="183.5" cy="132" r="1.8" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="182.92" cy="131.42" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    
+</svg>

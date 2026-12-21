@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -15,10 +16,31 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core.telemetry as _telemetry  # noqa: E402
+from core.model_router import format_routing_line  # noqa: E402
 from core.telemetry import HEAVY_SIZE_MB, RUNTIME_DIR, collect_snapshot, format_tokens  # noqa: E402
 
 WAYBAR_CACHE_PATH = RUNTIME_DIR / "waybar_cache.json"
 DEFAULT_MAX_AGE = 15.0
+
+
+def _fmt_pct(raw: object) -> str:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+        return f"{float(raw):.0f}%"
+    return "n/a"
+
+
+def _pace_suffix(raw_pct: object, pace_obj: object) -> str:
+    if (
+        raw_pct is not None
+        and isinstance(raw_pct, (int, float))
+        and not isinstance(raw_pct, bool)
+        and math.isfinite(float(raw_pct))
+        and isinstance(pace_obj, dict)
+        and pace_obj.get("pace") in ("warn", "critical")
+        and pace_obj.get("label")
+    ):
+        return f" ({pace_obj['label']})"
+    return ""
 
 
 def _is_expected_pid(pid: int, needle: str) -> bool:
@@ -80,17 +102,42 @@ def _fallback_payload(s: dict) -> dict:
         f"Contexte : {format_tokens(int(ctx.get('total_prompt_tokens', 0) or 0))} tok. • Cache {float(ctx.get('cache_hit_pct') or 0.0):.0f}% • {ctx.get('health_label', 'Optimal')}",
         f"Bureaux actifs : {s.get('active_agent_count', 0)} / {len(s.get('agents', {}))}",
     ]
-    quota = (s.get("usage") or {}).get("quota") or {}
+    account = s.get("account") if isinstance(s.get("account"), dict) else {}
+    acc_id = str(account.get("id") or "").strip()
+    acc_label = str(account.get("label") or "").strip()
+    if acc_id or acc_label:
+        shown_label = acc_label or acc_id
+        acc_email = "" if private else str(account.get("email_masked") or "").strip()
+        if acc_email:
+            tooltip_lines.append(f"Compte : {shown_label} ({acc_email})")
+        else:
+            tooltip_lines.append(f"Compte : {shown_label}")
+    usage = s.get("usage") if isinstance(s.get("usage"), dict) else {}
+    quota = usage.get("quota") if isinstance(usage.get("quota"), dict) else {}
     if quota.get("ok"):
-        gem = quota.get("gemini") or {}
+        gem = quota.get("gemini") if isinstance(quota.get("gemini"), dict) else {}
         g5 = gem.get("five_hour_remaining_pct")
         gw = gem.get("weekly_remaining_pct")
-        g5_ok = isinstance(g5, (int, float)) and not isinstance(g5, bool)
-        gw_ok = isinstance(gw, (int, float)) and not isinstance(gw, bool)
+        g5_ok = isinstance(g5, (int, float)) and not isinstance(g5, bool) and math.isfinite(float(g5))
+        gw_ok = isinstance(gw, (int, float)) and not isinstance(gw, bool) and math.isfinite(float(gw))
         if g5_ok or gw_ok:
-            g5_txt = f"{float(g5):.0f}%" if g5_ok else "n/a"
-            gw_txt = f"{float(gw):.0f}%" if gw_ok else "n/a"
-            tooltip_lines.append(f"Quotas Gemini : 5h {g5_txt}  •  7j {gw_txt}")
+            pace5 = usage.get("gemini_5h_pace") if isinstance(usage.get("gemini_5h_pace"), dict) else {}
+            g5_suffix = _pace_suffix(g5, pace5)
+            tooltip_lines.append(f"Quotas Gemini : 5h {_fmt_pct(g5)}{g5_suffix}  •  7j {_fmt_pct(gw)}")
+        tp = quota.get("third_party") if isinstance(quota.get("third_party"), dict) else {}
+        if tp:
+            tp5 = tp.get("five_hour_remaining_pct")
+            tp7 = tp.get("weekly_remaining_pct")
+            tp_pace5 = usage.get("third_party_5h_pace") if isinstance(usage.get("third_party_5h_pace"), dict) else {}
+            tp_pace7 = usage.get("third_party_7d_pace") if isinstance(usage.get("third_party_7d_pace"), dict) else {}
+            tp5_suffix = _pace_suffix(tp5, tp_pace5)
+            tp7_suffix = _pace_suffix(tp7, tp_pace7)
+            tooltip_lines.append(
+                f"Quotas Claude/GPT : 5h {_fmt_pct(tp5)}{tp5_suffix}  •  7j {_fmt_pct(tp7)}{tp7_suffix}"
+            )
+    routing_line = format_routing_line(usage.get("routing"), quota=quota)
+    if routing_line:
+        tooltip_lines.append(routing_line)
     tooltip_lines.append(f"Fond OpenSpace : {'Actif' if wp_on else 'Masqué'}")
     if heavy > 0:
         tooltip_lines.append(f"⚠ {heavy} conversation(s) lourde(s) ≥ {int(HEAVY_SIZE_MB)} MB à compacter")

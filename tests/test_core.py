@@ -13,7 +13,23 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core import chat_client, telemetry  # noqa: E402
+from core import chat_client, telemetry, titles  # noqa: E402
+
+_TITLES_TMP: tempfile.TemporaryDirectory | None = None
+_TITLES_ORIG_PATH = titles.TITLES_PATH
+
+
+def setUpModule() -> None:
+    """Never touch the real ~/.local/state/agentic/titles.json from in-process tests."""
+    global _TITLES_TMP
+    _TITLES_TMP = tempfile.TemporaryDirectory()
+    titles.TITLES_PATH = Path(_TITLES_TMP.name) / "agentic" / "titles.json"
+
+
+def tearDownModule() -> None:
+    titles.TITLES_PATH = _TITLES_ORIG_PATH
+    if _TITLES_TMP is not None:
+        _TITLES_TMP.cleanup()
 
 
 class TestRosterAndAgents(unittest.TestCase):
@@ -201,12 +217,21 @@ class TestTelemetryHelpers(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout.strip()), {})
 
     def test_waybar_status_json(self) -> None:
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "ui" / "waybar_status.py")],
-            text=True,
-            capture_output=True,
-            timeout=5,
-        )
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["XDG_RUNTIME_DIR"] = tmp
+            env["XDG_STATE_HOME"] = str(Path(tmp) / "state")
+            env["HOME"] = tmp
+            env["ANTIGRAVITY_APP_DATA_DIR"] = str(Path(tmp) / "appdata")
+            proc = subprocess.run(
+                [sys.executable, str(ROOT / "ui" / "waybar_status.py")],
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
         self.assertEqual(proc.returncode, 0)
         payload = json.loads(proc.stdout.strip())
         self.assertIn("text", payload)
@@ -261,6 +286,61 @@ class TestChatClient(unittest.TestCase):
         self.assertEqual(chat_client.build_handoff_title(sheet), "OpenSpace HQ — Auto handoff")
         noisy = '- Titre court : `"OpenSpace HQ — Titres & /compact"`…\n- **Objectif** : autre'
         self.assertEqual(chat_client.build_handoff_title(noisy), "OpenSpace HQ — Titres & /compact")
+
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Titre court** : Autre titre\n- **Objectif** : Ignoré",
+                source_title="Mon Titre",
+                source_is_custom=True,
+                preserve_custom_exact=False,
+            ),
+            "Mon Titre (suite)",
+        )
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Titre court** : Autre titre\n- **Objectif** : Ignoré",
+                source_title="Mon Titre (suite 2)",
+                source_is_custom=True,
+                preserve_custom_exact=True,
+            ),
+            "Mon Titre (suite 2)",
+        )
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Titre court** : Autre titre",
+                source_title='`Projet` "Alpha" *v2* _core_ ...',
+                source_is_custom=True,
+                preserve_custom_exact=True,
+            ),
+            '`Projet` "Alpha" *v2* _core_ ...',
+        )
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Titre court** : Autre titre",
+                source_title="Session auto",
+                source_is_custom=False,
+                preserve_custom_exact=True,
+            ),
+            "Autre titre",
+        )
+        long_exact = chat_client.build_handoff_title(
+            "- **Titre court** : Autre titre",
+            source_title="Mot " * 30,
+            source_is_custom=True,
+            preserve_custom_exact=True,
+        )
+        self.assertLessEqual(len(long_exact), telemetry.MAX_TITLE_LEN)
+        self.assertGreaterEqual(len(long_exact), 4)
+        self.assertFalse(long_exact.endswith("(suite)"))
+        self.assertEqual(
+            chat_client.build_handoff_title(
+                "- **Titre court** : Titre de fiche",
+                source_title="[masqué]",
+                source_is_custom=True,
+                preserve_custom_exact=True,
+            ),
+            "Titre de fiche",
+        )
 
         self.assertEqual(
             chat_client.build_handoff_title(
@@ -1339,6 +1419,7 @@ class TestCustomConversationTitles(unittest.TestCase):
                 _SNAPSHOT_SLOW_CACHE=None,
             )
         )
+        stack.enter_context(patch.object(titles, "TITLES_PATH", tpath / "state" / "agentic" / "titles.json"))
         return stack
 
     def test_set_conversation_title_validation_clamp_reset_and_lock_error(self) -> None:
@@ -1360,21 +1441,22 @@ class TestCustomConversationTitles(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertIn("Titre mis à jour", msg)
 
-                saved = hook_fast.load_state()["custom_titles"][norm_cid]
+                saved = titles.load_custom_titles()[norm_cid]
                 self.assertEqual(len(saved), telemetry.MAX_TITLE_LEN)
                 self.assertTrue(saved.startswith("Mon titre "))
 
                 ok_rst, msg_rst = telemetry.set_conversation_title(raw_cid, "   ")
                 self.assertTrue(ok_rst)
                 self.assertIn("réinitialisé", msg_rst)
+                self.assertNotIn(norm_cid, titles.load_custom_titles())
                 self.assertNotIn(norm_cid, hook_fast.load_state().get("custom_titles", {}))
 
-                with patch("core.telemetry.update_state", side_effect=TimeoutError("busy")) as m_upd:
+                with patch("core.hook_fast._acquire_flock", return_value=False) as m_lock:
                     ok_err, msg_err = telemetry.set_conversation_title(norm_cid, "Nouveau titre")
                 self.assertFalse(ok_err)
                 self.assertIn("Verrou", msg_err)
-                m_upd.assert_called_once()
-                self.assertIs(m_upd.call_args.kwargs.get("strict"), True)
+                m_lock.assert_called_once()
+                self.assertNotIn(norm_cid, titles.load_custom_titles())
 
     def test_suggest_conversation_title_compact_polite_and_word_boundary(self) -> None:
         cid = "22222222-3333-4444-5555-666666666666"
@@ -1509,7 +1591,7 @@ class TestCustomConversationTitles(unittest.TestCase):
                 self.assertFalse(ok_skip)
                 self.assertIs(telemetry._SNAPSHOT_SLOW_CACHE, sentinel)
                 self.assertEqual(
-                    hook_fast.load_state()["custom_titles"].get(cid),
+                    titles.load_custom_titles().get(cid),
                     "Titre à préserver puis supprimer",
                 )
 
@@ -1525,7 +1607,7 @@ class TestCustomConversationTitles(unittest.TestCase):
                     ok_del, _ = telemetry.delete_conversation(cid.upper())
                 self.assertTrue(ok_del)
                 self.assertIsNone(telemetry._SNAPSHOT_SLOW_CACHE)
-                self.assertNotIn(cid, hook_fast.load_state().get("custom_titles", {}))
+                self.assertNotIn(cid, titles.load_custom_titles())
 
                 stale_gen = telemetry._SNAPSHOT_CACHE_GEN
                 with patch("core.telemetry.subprocess.run", return_value=ok_proc):
@@ -1537,6 +1619,73 @@ class TestCustomConversationTitles(unittest.TestCase):
                         telemetry.collect_snapshot(force_refresh=True)
                 self.assertGreater(telemetry._SNAPSHOT_CACHE_GEN, stale_gen)
                 self.assertIsNone(telemetry._SNAPSHOT_SLOW_CACHE)
+
+    def test_compact_conversations_preserves_title_and_invalidates_cache(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        cid = "44444444-5555-6666-7777-888888888888"
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with self._patch_env(tpath):
+                ok_set, _ = telemetry.set_conversation_title(cid, "Titre exact à conserver")
+                self.assertTrue(ok_set)
+
+                sentinel = {"ts": 99.0, "key": ("sentinel",)}
+                telemetry._SNAPSHOT_SLOW_CACHE = sentinel
+                dry_proc = MagicMock(returncode=0, stdout="Would compact 1 conversation(s).\n", stderr="")
+                with patch("core.telemetry.subprocess.run", return_value=dry_proc):
+                    ok_dry, _ = telemetry.compact_conversations(cid, dry_run=True)
+                self.assertTrue(ok_dry)
+                self.assertIs(telemetry._SNAPSHOT_SLOW_CACHE, sentinel)
+                self.assertEqual(titles.load_custom_titles().get(cid), "Titre exact à conserver")
+
+                skip_proc = MagicMock(returncode=0, stdout="No conversations matched.\n", stderr="")
+                with patch("core.telemetry.subprocess.run", return_value=skip_proc):
+                    ok_skip, _ = telemetry.compact_conversations(cid, dry_run=False)
+                self.assertFalse(ok_skip)
+                self.assertIs(telemetry._SNAPSHOT_SLOW_CACHE, sentinel)
+                self.assertEqual(titles.load_custom_titles().get(cid), "Titre exact à conserver")
+
+                gen_before = telemetry._SNAPSHOT_CACHE_GEN
+                ok_proc = MagicMock(returncode=0, stdout="Compacted 1 conversation(s).\n", stderr="")
+                with patch("core.telemetry.subprocess.run", return_value=ok_proc):
+                    ok_cmp, _ = telemetry.compact_conversations(cid, dry_run=False)
+                self.assertTrue(ok_cmp)
+                self.assertIsNone(telemetry._SNAPSHOT_SLOW_CACHE)
+                self.assertGreater(telemetry._SNAPSHOT_CACHE_GEN, gen_before)
+                self.assertEqual(titles.load_custom_titles().get(cid), "Titre exact à conserver")
+
+                # Shared account lock busy -> compact & delete fail cleanly without invoking agy
+                from contextlib import contextmanager
+
+                @contextmanager
+                def _busy_lock():
+                    yield False
+
+                with patch("core.telemetry._accounts.try_shared_accounts_lock", _busy_lock), patch(
+                    "core.telemetry.subprocess.run"
+                ) as m_run:
+                    ok_c_busy, msg_c_busy = telemetry.compact_conversations(cid)
+                    ok_d_busy, msg_d_busy = telemetry.delete_conversation(cid)
+                    m_run.assert_not_called()
+                self.assertFalse(ok_c_busy)
+                self.assertIn("bascule", msg_c_busy.lower())
+                self.assertFalse(ok_d_busy)
+                self.assertIn("bascule", msg_d_busy.lower())
+
+    def test_load_titles_strict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with self._patch_env(tpath):
+                self.assertEqual(titles.load_titles_strict(), {})
+                cid = "55555555-6666-7777-8888-999999999999"
+                titles.set_title(cid, "Titre strict")
+                self.assertEqual(titles.load_titles_strict(), {cid: "Titre strict"})
+
+                titles.TITLES_PATH.write_text("{corrupt json", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    titles.load_titles_strict()
+                self.assertEqual(titles.TITLES_PATH.read_text(encoding="utf-8"), "{corrupt json")
 
 
 if __name__ == "__main__":

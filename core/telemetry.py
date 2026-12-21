@@ -34,6 +34,16 @@ from core.hook_fast import (
     route_tool_to_agent,
     update_state,
 )
+from core import accounts as _accounts
+from core import titles as _titles
+from core.titles import load_custom_titles  # noqa: F401  (public re-export)
+from core.model_router import (
+    format_routing_line,
+    get_third_party_status,
+    model_provider,
+    pick_dominant_model,
+    resolve_effective_model,
+)
 
 ROSTER_PATH = PROJECT_ROOT / "config" / "roster.json"
 APP_DATA_DIR = Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR", Path.home() / ".gemini" / "antigravity-cli"))
@@ -57,7 +67,7 @@ CONTEXT_REF_WINDOW = 250_000
 HEAVY_SIZE_MB = 8.0
 HEAVY_TOKENS = 120_000
 AUTO_COMPACT_MIN_IDLE_SEC = 900.0
-MAX_TITLE_LEN = 80
+MAX_TITLE_LEN = _titles.MAX_TITLE_LEN
 _SUGGEST_MAX_LEN = 56
 _SUGGEST_MAX_READ_BYTES = 16_384
 
@@ -446,27 +456,16 @@ def list_conversations(limit: int = 100) -> list[dict[str, Any]]:
 
 
 def set_conversation_title(conv_id: str, title: str) -> tuple[bool, str]:
-    """Persist or reset a custom conversation title in state.json (never touches SQLite)."""
+    """Persist or reset a custom conversation title in the durable titles.json (never touches SQLite)."""
     raw_id = str(conv_id or "").strip()
     if not UUID_RE.fullmatch(raw_id):
         return False, "Identifiant de conversation invalide."
-    cid = raw_id.lower()
-    clean = " ".join(str(title or "").split())[:MAX_TITLE_LEN].strip()
-
-    def _mut(st: dict[str, Any]) -> None:
-        titles = st.get("custom_titles")
-        if not isinstance(titles, dict):
-            titles = {}
-            st["custom_titles"] = titles
-        if clean:
-            titles[cid] = clean
-        else:
-            titles.pop(cid, None)
-
     try:
-        update_state(_mut, strict=True)
+        clean = _titles.set_title(raw_id, title)
     except TimeoutError:
-        return False, "Verrou state.json occupé."
+        return False, "Verrou titles.json occupé."
+    except OSError as exc:
+        return False, f"Écriture des titres impossible : {exc}"
     if not clean:
         return True, "Titre réinitialisé."
     return True, f"Titre mis à jour : {clean}"
@@ -812,6 +811,7 @@ def _enrich_usage_quota_and_pace(summary: dict[str, Any]) -> dict[str, Any]:
     out = dict(summary)
     quota = get_cached_quota()
     gem = quota.get("gemini") if isinstance(quota.get("gemini"), dict) else {}
+    tp = quota.get("third_party") if isinstance(quota.get("third_party"), dict) else {}
     out["quota"] = quota
     out["gemini_5h_pace"] = compute_quota_pace(
         gem.get("five_hour_remaining_pct"),
@@ -823,6 +823,23 @@ def _enrich_usage_quota_and_pace(summary: dict[str, Any]) -> dict[str, Any]:
         gem.get("weekly_reset_in"),
         168.0,
     )
+    out["third_party_5h_pace"] = compute_quota_pace(
+        tp.get("five_hour_remaining_pct"),
+        tp.get("five_hour_reset_in"),
+        5.0,
+    )
+    out["third_party_7d_pace"] = compute_quota_pace(
+        tp.get("weekly_remaining_pct"),
+        tp.get("weekly_reset_in"),
+        168.0,
+    )
+    tp_status = get_third_party_status(quota)
+    rec = resolve_effective_model(requested_model="auto", agent_tier="pro", quota=quota)
+    out["routing"] = {
+        **tp_status,
+        "recommended_model": rec["model"],
+        "recommended_label": rec["label"],
+    }
     out["subagent_calls"] = int(out.get("subagent_calls", 0) or 0)
     return out
 
@@ -839,6 +856,10 @@ def refresh_account_quota(force: bool = False) -> dict[str, Any]:
                     return cached
         except OSError:
             pass
+    try:
+        epoch_before = int(_accounts.get_active_account_meta().get("epoch", 0) or 0)
+    except Exception:
+        epoch_before = 0
     try:
         proc = subprocess.run(
             ["agy", "usage", "--json"],
@@ -859,8 +880,21 @@ def refresh_account_quota(force: bool = False) -> dict[str, Any]:
         return existing
 
     try:
+        epoch_after = int(_accounts.get_active_account_meta().get("epoch", 0) or 0)
+    except Exception:
+        epoch_after = epoch_before
+    if epoch_after != epoch_before:
+        existing = get_cached_quota()
+        existing["error"] = "Compte modifié pendant le rafraîchissement du quota (résultat ignoré)."
+        return existing
+
+    try:
         _atomic_write_json(QUOTA_CACHE_PATH, parsed)
     except OSError:
+        pass
+    try:
+        _accounts.save_quota_snapshot_for_active(parsed, expected_epoch=epoch_before)
+    except Exception:
         pass
     return parsed
 
@@ -1086,6 +1120,8 @@ def collect_usage_summary(
             agg["cache_read_tokens"] += int(rec.get("cache_read_tokens", 0))
             agg["output_tokens"] += int(rec.get("output_tokens", 0))
 
+        last_model = entry["model"] or "inconnu"
+        dominant_model = pick_dominant_model(entry.get("by_model"), fallback=last_model) or "inconnu"
         session_rows.append(
             {
                 "id": conv_id,
@@ -1096,7 +1132,8 @@ def collect_usage_summary(
                 "calls": entry["calls"],
                 "tool_calls": entry["tools"],
                 "subagent_calls": entry["subagent_calls"],
-                "model": entry["model"] or "inconnu",
+                "model": dominant_model,
+                "last_model": last_model,
             }
         )
 
@@ -1149,8 +1186,12 @@ def _wallpaper_is_running() -> bool:
     return is_expected_pid(pid, "openspace_wallpaper.py")
 
 
+def _is_finite_pct(val: object) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
 def _fmt_quota_pct(val: object) -> str:
-    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+    if not _is_finite_pct(val):
         return "n/a"
     return f"{float(val):.0f}%"
 
@@ -1177,8 +1218,14 @@ def write_waybar_cache(snapshot: dict[str, Any]) -> dict[str, Any]:
         text, cls = "󰚩", "idle"
 
     mode_lbl = "Simulation" if demo else ("Privé" if private else "En direct")
-    lines = [
-        f"AGY OpenSpace HQ  ({mode_lbl})",
+    lines = [f"AGY OpenSpace HQ  ({mode_lbl})"]
+    acct = snapshot.get("account") if isinstance(snapshot.get("account"), dict) else {}
+    acct_id = str(acct.get("id") or "").strip()
+    if acct_id:
+        acct_lbl = str(acct.get("label") or acct_id).strip()
+        acct_mail = "" if private else str(acct.get("email_masked") or "").strip()
+        lines.append(f"Compte : {acct_lbl} ({acct_mail})" if acct_mail else f"Compte : {acct_lbl}")
+    lines += [
         f"Conversations : {active} active(s) / {total} total ({snapshot.get('total_size_mb', 0)} MB)",
         f"Contexte : {format_tokens(int(ctx.get('total_prompt_tokens', 0) or 0))} tok. • "
         f"Cache {float(ctx.get('cache_hit_pct', 0.0) or 0.0):.0f}% • {ctx.get('health_label', 'Optimal')}",
@@ -1191,13 +1238,36 @@ def write_waybar_cache(snapshot: dict[str, Any]) -> dict[str, Any]:
         pace5 = usage.get("gemini_5h_pace") if isinstance(usage.get("gemini_5h_pace"), dict) else {}
         pace_suffix = (
             f" ({pace5['label']})"
-            if five_h_raw is not None and pace5.get("pace") in ("warn", "critical") and pace5.get("label")
+            if _is_finite_pct(five_h_raw) and pace5.get("pace") in ("warn", "critical") and pace5.get("label")
             else ""
         )
         lines.append(
             f"Quotas Gemini : 5h {_fmt_quota_pct(five_h_raw)}{pace_suffix}  •  "
             f"7j {_fmt_quota_pct(weekly_raw)}"
         )
+        tp = quota.get("third_party") if isinstance(quota.get("third_party"), dict) else {}
+        if tp:
+            tp5_raw = tp.get("five_hour_remaining_pct")
+            tp7_raw = tp.get("weekly_remaining_pct")
+            tp_pace5 = usage.get("third_party_5h_pace") if isinstance(usage.get("third_party_5h_pace"), dict) else {}
+            tp_pace7 = usage.get("third_party_7d_pace") if isinstance(usage.get("third_party_7d_pace"), dict) else {}
+            tp5_suffix = (
+                f" ({tp_pace5['label']})"
+                if _is_finite_pct(tp5_raw) and tp_pace5.get("pace") in ("warn", "critical") and tp_pace5.get("label")
+                else ""
+            )
+            tp7_suffix = (
+                f" ({tp_pace7['label']})"
+                if _is_finite_pct(tp7_raw) and tp_pace7.get("pace") in ("warn", "critical") and tp_pace7.get("label")
+                else ""
+            )
+            lines.append(
+                f"Quotas Claude/GPT : 5h {_fmt_quota_pct(tp5_raw)}{tp5_suffix}  •  "
+                f"7j {_fmt_quota_pct(tp7_raw)}{tp7_suffix}"
+            )
+    routing_line = format_routing_line(usage.get("routing"), quota=quota)
+    if routing_line:
+        lines.append(routing_line)
     lines.append(f"Fond OpenSpace : {'Actif' if wp_on else 'Masqué'}")
     if heavy > 0:
         lines.append(f"⚠ {heavy} conversation(s) lourde(s) ≥ {int(HEAVY_SIZE_MB)} MB à compacter")
@@ -1222,10 +1292,15 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
     state = load_state()
     events = read_events(limit=35)
     privacy_mode = bool(state.get("privacy_mode", False))
+    acct_meta = _accounts.get_active_account_meta(privacy_mode=privacy_mode)
+    try:
+        account_epoch = int(acct_meta.get("epoch", 0) or 0)
+    except (TypeError, ValueError):
+        account_epoch = 0
     now = time.time()
     mono = time.monotonic()
 
-    cache_key = (SUMMARIES_DB, CONVERSATIONS_DIR, BRAIN_DIR, ROSTER_PATH)
+    cache_key = (SUMMARIES_DB, CONVERSATIONS_DIR, BRAIN_DIR, ROSTER_PATH, account_epoch)
     with _SNAPSHOT_CACHE_LOCK:
         slow = _SNAPSHOT_SLOW_CACHE
         cache_gen = _SNAPSHOT_CACHE_GEN
@@ -1253,12 +1328,7 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
         usage = usage_fresh
 
     state_sessions = state.get("sessions", {}) if isinstance(state.get("sessions"), dict) else {}
-    raw_custom_titles = state.get("custom_titles", {}) if isinstance(state.get("custom_titles"), dict) else {}
-    custom_titles = {
-        str(k).strip().lower(): " ".join(str(v).split())[:MAX_TITLE_LEN].strip()
-        for k, v in raw_custom_titles.items()
-        if str(v or "").strip()
-    }
+    custom_titles = _titles.load_custom_titles(state)
     conversations: list[dict[str, Any]] = []
     for raw_c in raw_convs:
         c = dict(raw_c)
@@ -1354,6 +1424,7 @@ def collect_snapshot(force_refresh: bool = False) -> dict[str, Any]:
         "demo_mode": bool(state.get("demo_mode", False)),
         "wallpaper_enabled": bool(state.get("wallpaper_enabled", True)),
         "privacy_mode": privacy_mode,
+        "account": acct_meta,
         "auto_compact": bool(state.get("auto_compact", False)),
         "last_auto_compact_ts": float(state.get("last_auto_compact_ts", 0.0) or 0.0),
         "last_auto_compact_msg": redact_for_privacy(str(state.get("last_auto_compact_msg") or ""), privacy_mode),
@@ -1476,7 +1547,14 @@ def focus_conversation_window(conv_id: str) -> tuple[bool, str]:
     return False, "Fenêtre Hyprland introuvable pour cette conversation."
 
 
-def resume_conversation(conv_id: str, title: str = "") -> tuple[bool, str]:
+def _quota_for_cli_routing() -> dict[str, Any]:
+    cached = get_cached_quota()
+    if not cached.get("ok"):
+        return refresh_account_quota(force=False)
+    return cached
+
+
+def resume_conversation(conv_id: str, title: str = "", model: str = "auto") -> tuple[bool, str]:
     cid = (conv_id or "").strip()
     if not UUID_RE.fullmatch(cid):
         return False, "Identifiant de conversation invalide."
@@ -1484,19 +1562,38 @@ def resume_conversation(conv_id: str, title: str = "") -> tuple[bool, str]:
     if focused:
         return True, f"Fenêtre existante focalisée ({title or cid[:8]})."
     label = (title or cid[:8])[:40]
-    _launch_kitty(["agy", "--resume", cid], f"AGY • {label}", cwd=PROJECT_ROOT)
-    return True, f"Reprise lancée : {label}"
+    quota = _quota_for_cli_routing()
+    last_model = str(parse_transcript_metrics(cid).get("last_model") or "")
+    resolved = resolve_effective_model(
+        requested_model=model,
+        quota=quota,
+        prev_model_provider=model_provider(last_model) if last_model else None,
+    )
+    cmd = ["agy", "--resume", cid]
+    if resolved["model"]:
+        cmd += ["--model", resolved["model"]]
+    _launch_kitty(cmd, f"AGY • {label}", cwd=PROJECT_ROOT)
+    return True, f"Reprise lancée : {label} ({resolved['label']})"
 
 
-def launch_agent(agent_id: str = "ceo", prompt: str | None = None) -> tuple[bool, str]:
+def launch_agent(agent_id: str = "ceo", prompt: str | None = None, model: str = "auto") -> tuple[bool, str]:
     roster = load_roster()
     agent = next((a for a in roster["agents"] if a["id"] == agent_id), None)
     label = f"AGY • {agent['name']} ({agent['role']})" if agent else f"AGY • {agent_id}"
+    quota = _quota_for_cli_routing()
+    resolved = resolve_effective_model(
+        requested_model=model,
+        agent_id=agent_id,
+        agent_tier=str(agent.get("model") or "inherit") if agent else None,
+        quota=quota,
+    )
     cmd = ["agy", "--agent", agent_id]
+    if resolved["model"]:
+        cmd += ["--model", resolved["model"]]
     if prompt:
         cmd += ["-i", prompt]
     _launch_kitty(cmd, label, cwd=PROJECT_ROOT)
-    return True, f"Session ouverte : {label}"
+    return True, f"Session ouverte : {label} ({resolved['label']})"
 
 
 def close_conversation_process(conv_id: str) -> tuple[bool, str]:
@@ -1571,6 +1668,14 @@ def _notify_nonblocking(title: str, body: str) -> None:
 
 
 def compact_conversations(conv_id: str | None = None, dry_run: bool = False) -> tuple[bool, str]:
+    with _accounts.try_shared_accounts_lock() as lock_ok:
+        if not lock_ok:
+            return False, "Bascule de compte en cours : réessaie dans un instant."
+        return _compact_conversations_locked(conv_id, dry_run=dry_run)
+
+
+def _compact_conversations_locked(conv_id: str | None = None, dry_run: bool = False) -> tuple[bool, str]:
+    global _SNAPSHOT_SLOW_CACHE, _SNAPSHOT_CACHE_GEN
     cmd = ["agy", "conversations", "compact"]
     if dry_run:
         cmd.append("--dry-run")
@@ -1593,6 +1698,9 @@ def compact_conversations(conv_id: str | None = None, dry_run: bool = False) -> 
         n_comp, n_skip = _parse_compact_counts(output)
         if "No conversations matched" in output or (n_comp == 0 and ("Skipping" in output or n_skip > 0)):
             return False, "Aucune conversation compactable (session active ou déjà compactée)."
+        with _SNAPSHOT_CACHE_LOCK:
+            _SNAPSHOT_CACHE_GEN += 1
+            _SNAPSHOT_SLOW_CACHE = None
         saved_txt = ""
         if cid:
             after_mb = round(_conversation_size_bytes(cid) / (1024 * 1024), 2)
@@ -1610,6 +1718,23 @@ def maybe_auto_compact(
     min_idle_sec: float = AUTO_COMPACT_MIN_IDLE_SEC,
 ) -> tuple[bool, str]:
     """Auto-compact idle conversations heavy by disk size OR prompt tokens (keeps backups)."""
+    with _accounts.try_shared_accounts_lock() as lock_ok:
+        if not lock_ok:
+            return False, "Changement de compte en cours (auto-compaction reportée)."
+        return _maybe_auto_compact_locked(
+            min_cooldown_sec=min_cooldown_sec,
+            heavy_min_mb=heavy_min_mb,
+            heavy_min_tokens=heavy_min_tokens,
+            min_idle_sec=min_idle_sec,
+        )
+
+
+def _maybe_auto_compact_locked(
+    min_cooldown_sec: float = 1800.0,
+    heavy_min_mb: float = HEAVY_SIZE_MB,
+    heavy_min_tokens: int = HEAVY_TOKENS,
+    min_idle_sec: float = AUTO_COMPACT_MIN_IDLE_SEC,
+) -> tuple[bool, str]:
     state = load_state()
     if not state.get("auto_compact", False):
         return False, "Auto-compaction désactivée."
@@ -1745,6 +1870,13 @@ def maybe_auto_compact(
 
 
 def delete_conversation(conv_id: str) -> tuple[bool, str]:
+    with _accounts.try_shared_accounts_lock() as lock_ok:
+        if not lock_ok:
+            return False, "Bascule de compte en cours : réessaie dans un instant."
+        return _delete_conversation_locked(conv_id)
+
+
+def _delete_conversation_locked(conv_id: str) -> tuple[bool, str]:
     global _SNAPSHOT_SLOW_CACHE, _SNAPSHOT_CACHE_GEN
     cid = (conv_id or "").strip()
     if not UUID_RE.fullmatch(cid):
@@ -1769,17 +1901,16 @@ def delete_conversation(conv_id: str) -> tuple[bool, str]:
     if "No conversations matched" in output:
         return False, "Session déjà absente du disque."
 
-    def _clear_title(st: dict[str, Any]) -> None:
-        titles = st.get("custom_titles")
-        if isinstance(titles, dict):
-            titles.pop(cid_low, None)
-
-    update_state(_clear_title)
+    title_note = ""
+    try:
+        _titles.remove_title(cid_low)
+    except (OSError, TimeoutError) as exc:
+        title_note = f" (titre personnalisé non effacé : {exc})"
     with _SNAPSHOT_CACHE_LOCK:
         _SNAPSHOT_CACHE_GEN += 1
         _SNAPSHOT_SLOW_CACHE = None
     append_event({"kind": "session", "from": "context-optimizer", "to": "memory-scribe", "label": f"Supprimée : {cid_low[:8]}", "source": "inferred"})
-    return True, output[-300:] if output else "Conversation supprimée."
+    return True, (output[-300:] if output else "Conversation supprimée.") + title_note
 
 
 def archive_conversation_api(conv_id: str, archived: bool = True) -> tuple[bool, str]:

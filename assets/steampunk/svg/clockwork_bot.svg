@@ -1,0 +1,392 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="55" height="65" viewBox="0 0 110 130" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+
+    <!-- Brushed brass -->
+    <linearGradient id="brass-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7dc96"/>
+      <stop offset="28%" stop-color="#e3b65e"/>
+      <stop offset="56%" stop-color="#b98133"/>
+      <stop offset="82%" stop-color="#7c4e1f"/>
+      <stop offset="100%" stop-color="#4f2f12"/>
+    </linearGradient>
+    <linearGradient id="brass-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#663e18"/>
+      <stop offset="18%" stop-color="#c9933f"/>
+      <stop offset="34%" stop-color="#f4d88c"/>
+      <stop offset="48%" stop-color="#fff0bc"/>
+      <stop offset="64%" stop-color="#c8913c"/>
+      <stop offset="86%" stop-color="#7a4c1d"/>
+      <stop offset="100%" stop-color="#472a0f"/>
+    </linearGradient>
+    <linearGradient id="brass-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6d441b"/>
+      <stop offset="20%" stop-color="#dfa952"/>
+      <stop offset="36%" stop-color="#fae29e"/>
+      <stop offset="52%" stop-color="#c8913b"/>
+      <stop offset="80%" stop-color="#73481c"/>
+      <stop offset="100%" stop-color="#44270d"/>
+    </linearGradient>
+    <radialGradient id="brass-rad" cx="38%" cy="34%" r="72%">
+      <stop offset="0%" stop-color="#ffefb5"/>
+      <stop offset="26%" stop-color="#ecc267"/>
+      <stop offset="58%" stop-color="#bc8332"/>
+      <stop offset="84%" stop-color="#7a4c1d"/>
+      <stop offset="100%" stop-color="#4a2b10"/>
+    </radialGradient>
+    <radialGradient id="brass-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#f6da8f"/>
+      <stop offset="34%" stop-color="#d49e47"/>
+      <stop offset="60%" stop-color="#9e6b27"/>
+      <stop offset="78%" stop-color="#e5b861"/>
+      <stop offset="92%" stop-color="#b47d30"/>
+      <stop offset="100%" stop-color="#6f451a"/>
+    </radialGradient>
+    <radialGradient id="brass-gold-rad" cx="35%" cy="30%" r="74%">
+      <stop offset="0%" stop-color="#fff6cf"/>
+      <stop offset="22%" stop-color="#f4cf74"/>
+      <stop offset="54%" stop-color="#cc9138"/>
+      <stop offset="84%" stop-color="#80501b"/>
+      <stop offset="100%" stop-color="#4b2c0d"/>
+    </radialGradient>
+
+    <!-- Burnished copper -->
+    <linearGradient id="copper-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2b580"/>
+      <stop offset="30%" stop-color="#cf7b46"/>
+      <stop offset="62%" stop-color="#964924"/>
+      <stop offset="88%" stop-color="#5d2a13"/>
+      <stop offset="100%" stop-color="#3a190a"/>
+    </linearGradient>
+    <linearGradient id="copper-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#47200f"/>
+      <stop offset="18%" stop-color="#b06033"/>
+      <stop offset="36%" stop-color="#efa974"/>
+      <stop offset="48%" stop-color="#f9cba0"/>
+      <stop offset="64%" stop-color="#b66436"/>
+      <stop offset="85%" stop-color="#683117"/>
+      <stop offset="100%" stop-color="#38180a"/>
+    </linearGradient>
+    <linearGradient id="copper-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4c2210"/>
+      <stop offset="16%" stop-color="#b86637"/>
+      <stop offset="32%" stop-color="#f1b07b"/>
+      <stop offset="44%" stop-color="#fad0a8"/>
+      <stop offset="62%" stop-color="#ac5c30"/>
+      <stop offset="86%" stop-color="#5f2c14"/>
+      <stop offset="100%" stop-color="#331509"/>
+    </linearGradient>
+    <radialGradient id="copper-rad" cx="38%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#facda3"/>
+      <stop offset="30%" stop-color="#dc8851"/>
+      <stop offset="64%" stop-color="#994b25"/>
+      <stop offset="100%" stop-color="#4b2210"/>
+    </radialGradient>
+    <radialGradient id="copper-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#f2b882"/>
+      <stop offset="36%" stop-color="#c97440"/>
+      <stop offset="64%" stop-color="#8b4220"/>
+      <stop offset="84%" stop-color="#d8864e"/>
+      <stop offset="100%" stop-color="#5b2812"/>
+    </radialGradient>
+
+    <!-- Forged dark iron / steel -->
+    <linearGradient id="iron-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7c726b"/>
+      <stop offset="32%" stop-color="#524943"/>
+      <stop offset="68%" stop-color="#302a26"/>
+      <stop offset="100%" stop-color="#191513"/>
+    </linearGradient>
+    <linearGradient id="iron-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1b1715"/>
+      <stop offset="22%" stop-color="#4e4640"/>
+      <stop offset="40%" stop-color="#786e66"/>
+      <stop offset="56%" stop-color="#47403b"/>
+      <stop offset="84%" stop-color="#26211e"/>
+      <stop offset="100%" stop-color="#141110"/>
+    </linearGradient>
+    <linearGradient id="iron-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#211d1a"/>
+      <stop offset="24%" stop-color="#6b625c"/>
+      <stop offset="42%" stop-color="#857b73"/>
+      <stop offset="62%" stop-color="#3d3631"/>
+      <stop offset="100%" stop-color="#181412"/>
+    </linearGradient>
+    <radialGradient id="iron-gear-rad" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#7b7066"/>
+      <stop offset="36%" stop-color="#4f4640"/>
+      <stop offset="64%" stop-color="#2a2421"/>
+      <stop offset="82%" stop-color="#615750"/>
+      <stop offset="100%" stop-color="#241f1c"/>
+    </radialGradient>
+
+    <!-- Mahogany & oak wood -->
+    <linearGradient id="mahog-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9a603a"/>
+      <stop offset="36%" stop-color="#714023"/>
+      <stop offset="72%" stop-color="#4a2815"/>
+      <stop offset="100%" stop-color="#2d170b"/>
+    </linearGradient>
+    <linearGradient id="mahog-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#331a0d"/>
+      <stop offset="26%" stop-color="#7e4a2a"/>
+      <stop offset="46%" stop-color="#9d633b"/>
+      <stop offset="68%" stop-color="#5d341c"/>
+      <stop offset="100%" stop-color="#2b160b"/>
+    </linearGradient>
+    <linearGradient id="oak-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c9935b"/>
+      <stop offset="40%" stop-color="#9d6838"/>
+      <stop offset="76%" stop-color="#6d4320"/>
+      <stop offset="100%" stop-color="#422611"/>
+    </linearGradient>
+    <linearGradient id="oak-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d5a16a"/>
+      <stop offset="55%" stop-color="#ab7440"/>
+      <stop offset="100%" stop-color="#7b4d26"/>
+    </linearGradient>
+
+    <!-- Parchment, dial ivory, porcelain, blueprint -->
+    <radialGradient id="dial-face" cx="44%" cy="38%" r="64%">
+      <stop offset="0%" stop-color="#fff9e8"/>
+      <stop offset="58%" stop-color="#f0dfba"/>
+      <stop offset="86%" stop-color="#cfb280"/>
+      <stop offset="100%" stop-color="#a28050"/>
+    </radialGradient>
+    <linearGradient id="parchment-lin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbf0d1"/>
+      <stop offset="58%" stop-color="#e5cb99"/>
+      <stop offset="100%" stop-color="#b89660"/>
+    </linearGradient>
+    <linearGradient id="porcelain-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fffaf0"/>
+      <stop offset="52%" stop-color="#ece0ca"/>
+      <stop offset="100%" stop-color="#b8a184"/>
+    </linearGradient>
+    <linearGradient id="blueprint-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4e9bc2"/>
+      <stop offset="48%" stop-color="#2c698c"/>
+      <stop offset="100%" stop-color="#19415c"/>
+    </linearGradient>
+    <radialGradient id="globe-teal" cx="38%" cy="34%" r="68%">
+      <stop offset="0%" stop-color="#6fa5a4"/>
+      <stop offset="44%" stop-color="#3c6d71"/>
+      <stop offset="82%" stop-color="#213f44"/>
+      <stop offset="100%" stop-color="#14272b"/>
+    </radialGradient>
+
+    <!-- Red painted valve / ruby -->
+    <radialGradient id="valve-red" cx="36%" cy="32%" r="70%">
+      <stop offset="0%" stop-color="#eb6d50"/>
+      <stop offset="45%" stop-color="#b23523"/>
+      <stop offset="100%" stop-color="#5e170e"/>
+    </radialGradient>
+
+    <!-- Translucent glass -->
+    <linearGradient id="glass-vert" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2a1f16" stop-opacity="0.34"/>
+      <stop offset="18%" stop-color="#fff4d8" stop-opacity="0.34"/>
+      <stop offset="30%" stop-color="#fffbf0" stop-opacity="0.10"/>
+      <stop offset="68%" stop-color="#d8e8e6" stop-opacity="0.14"/>
+      <stop offset="88%" stop-color="#fff0cb" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1e1510" stop-opacity="0.38"/>
+    </linearGradient>
+    <linearGradient id="glass-horiz" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1b120d" stop-opacity="0.50"/>
+      <stop offset="22%" stop-color="#fff5db" stop-opacity="0.36"/>
+      <stop offset="45%" stop-color="#e5caa0" stop-opacity="0.10"/>
+      <stop offset="82%" stop-color="#2e1e12" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#150d09" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Warm glowing lights & liquids -->
+    <radialGradient id="fire-core" cx="50%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#fffbe0"/>
+      <stop offset="28%" stop-color="#ffd15e"/>
+      <stop offset="56%" stop-color="#eb781e"/>
+      <stop offset="84%" stop-color="#9e2a0c"/>
+      <stop offset="100%" stop-color="#451208"/>
+    </radialGradient>
+    <radialGradient id="glow-amber" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff4c4" stop-opacity="0.95"/>
+      <stop offset="32%" stop-color="#ffc34d" stop-opacity="0.62"/>
+      <stop offset="68%" stop-color="#e07419" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#c44e0c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-amber-soft" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffeaa8" stop-opacity="0.55"/>
+      <stop offset="48%" stop-color="#e89a38" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#b85c14" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="liquid-amber" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#fff0a6"/>
+      <stop offset="38%" stop-color="#f2a230"/>
+      <stop offset="78%" stop-color="#b35614"/>
+      <stop offset="100%" stop-color="#692a0a"/>
+    </radialGradient>
+    <radialGradient id="liquid-emerald" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#d2ffcf"/>
+      <stop offset="36%" stop-color="#58cf7a"/>
+      <stop offset="78%" stop-color="#207d4b"/>
+      <stop offset="100%" stop-color="#104229"/>
+    </radialGradient>
+    <radialGradient id="liquid-violet" cx="40%" cy="35%" r="68%">
+      <stop offset="0%" stop-color="#f4d4ff"/>
+      <stop offset="36%" stop-color="#bc68e6"/>
+      <stop offset="78%" stop-color="#6f2f96"/>
+      <stop offset="100%" stop-color="#3c1657"/>
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#d9ffdc" stop-opacity="0.90"/>
+      <stop offset="42%" stop-color="#48c973" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#1c7840" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f7dcff" stop-opacity="0.88"/>
+      <stop offset="42%" stop-color="#b862e3" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#5d2480" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-ruby" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd9cc" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#e34d36" stop-opacity="0.50"/>
+      <stop offset="100%" stop-color="#7d160e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadow-ground" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#120905" stop-opacity="0.52"/>
+      <stop offset="65%" stop-color="#120905" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#120905" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="steam-grad" cx="42%" cy="34%" r="64%">
+      <stop offset="0%" stop-color="#fffaf0" stop-opacity="0.96"/>
+      <stop offset="46%" stop-color="#eedec1" stop-opacity="0.86"/>
+      <stop offset="78%" stop-color="#ccb089" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#9e7f5d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="steam-shade" cx="55%" cy="62%" r="58%">
+      <stop offset="0%" stop-color="#c4a67f" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#a88862" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#8f704e" stop-opacity="0"/>
+    </radialGradient>
+    
+</defs>
+
+    <ellipse cx="55" cy="117" rx="29" ry="9.5" fill="url(#shadow-ground)" opacity="0.8"/>
+
+    <!-- Brass wind-up key peeking behind right shoulder -->
+    <g transform="translate(83, 72) rotate(12)">
+      <rect x="-6" y="-2.5" width="10" height="5" rx="1.5" fill="url(#brass-horiz)" stroke="#1b120d" stroke-width="1.6"/>
+      <circle cx="8" cy="-6" r="6.0" fill="none" stroke="url(#brass-gold-rad)" stroke-width="3.6"/>
+      <circle cx="8" cy="-6" r="7.5" fill="none" stroke="#1b120d" stroke-width="1.5"/>
+      <circle cx="8" cy="6" r="6.0" fill="none" stroke="url(#brass-gold-rad)" stroke-width="3.6"/>
+      <circle cx="8" cy="6" r="7.5" fill="none" stroke="#1b120d" stroke-width="1.5"/>
+      <circle cx="5.5" cy="0" r="3.4" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="1.3"/>
+    </g>
+
+    <!-- Tesla coil antenna on top of dome -->
+    <g>
+      <path d="M 55 24 L 55 11" stroke="#1b120d" stroke-width="4.4"/>
+      <path d="M 55 24 L 55 11" stroke="url(#brass-vert)" stroke-width="2.0"/>
+      <ellipse cx="55" cy="21" rx="6.5" ry="2.2" fill="url(#copper-horiz)" stroke="#1b120d" stroke-width="1.2"/>
+      <ellipse cx="55" cy="17" rx="5.2" ry="1.9" fill="url(#copper-horiz)" stroke="#1b120d" stroke-width="1.2"/>
+      <circle cx="55" cy="10" r="4.6" fill="url(#brass-gold-rad)" stroke="#1b120d" stroke-width="1.6"/>
+      <circle cx="53.6" cy="8.6" r="1.4" fill="#fff3cf"/>
+    </g>
+
+    <!-- Stubby articulated legs & arched iron feet -->
+    <g>
+      <rect x="41" y="96" width="10" height="17" rx="3" fill="url(#iron-vert)" stroke="#1b120d" stroke-width="2.0"/>
+      <rect x="59" y="96" width="10" height="17" rx="3" fill="url(#iron-vert)" stroke="#1b120d" stroke-width="2.0"/>
+      <!-- Knee brass bolts -->
+      <g><circle cx="46.55" cy="103.7" r="2.31" fill="#120905" opacity="0.45"/><circle cx="46" cy="103" r="2.2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="45.3" cy="102.3" r="0.75" fill="#fff3cf" opacity="0.82"/></g>
+      <g><circle cx="64.55" cy="103.7" r="2.31" fill="#120905" opacity="0.45"/><circle cx="64" cy="103" r="2.2" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="63.3" cy="102.3" r="0.75" fill="#fff3cf" opacity="0.82"/></g>
+      <!-- Feet -->
+      <path d="M 35 116 C 35 109 52 109 52 116 Z" fill="url(#copper-lin)" stroke="#1b120d" stroke-width="2.0"/>
+      <path d="M 57 116 C 57 109 75 109 75 116 Z" fill="url(#copper-lin)" stroke="#1b120d" stroke-width="2.0"/>
+    </g>
+
+    <!-- Left articulated arm & pincer -->
+    <g>
+      <circle cx="29" cy="67" r="6.5" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="1.9"/>
+      <path d="M 27 71 L 19 86" stroke="#1b120d" stroke-width="7.2"/>
+      <path d="M 27 71 L 19 86" stroke="url(#brass-vert)" stroke-width="3.6"/>
+      <circle cx="19" cy="87" r="4.2" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="1.5"/>
+      <path d="M 16 89 C 11 94 14 100 18 99" fill="none" stroke="#1b120d" stroke-width="3.2"/>
+      <path d="M 22 89 C 25 94 23 100 19 99" fill="none" stroke="#1b120d" stroke-width="3.2"/>
+    </g>
+
+    <!-- Right articulated arm & pincer -->
+    <g>
+      <circle cx="80" cy="67" r="6.5" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="1.9"/>
+      <path d="M 82 71 L 88 86" stroke="#1b120d" stroke-width="7.2"/>
+      <path d="M 82 71 L 88 86" stroke="url(#brass-vert)" stroke-width="3.6"/>
+      <circle cx="88" cy="87" r="4.2" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="1.5"/>
+      <path d="M 85 89 C 82 94 84 100 88 99" fill="none" stroke="#1b120d" stroke-width="3.2"/>
+      <path d="M 91 89 C 95 94 92 100 89 99" fill="none" stroke="#1b120d" stroke-width="3.2"/>
+    </g>
+
+    <!-- Boxy riveted brass torso -->
+    <g>
+      <rect x="33" y="60" width="44" height="39" rx="8" fill="url(#brass-lin)" stroke="#1b120d" stroke-width="2.5"/>
+      <!-- Beveled front face plate -->
+      <rect x="37" y="64" width="36" height="31" rx="5" fill="url(#brass-vert)" stroke="#1b120d" stroke-width="1.4" opacity="0.88"/>
+      <!-- Miniature chest dial -->
+      <circle cx="56.5" cy="80.2" r="11.5" fill="#120905" opacity="0.45"/>
+<circle cx="55" cy="78" r="10.5" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="1.6"/>
+<circle cx="55" cy="78" r="9.13" fill="none" stroke="#1b120d" stroke-width="1.2" opacity="0.65"/>
+<circle cx="55" cy="78" r="9.8" fill="url(#iron-lin)" stroke="#1b120d" stroke-width="1.5"/>
+<circle cx="55" cy="78" r="7.2" fill="url(#dial-face)" stroke="#1b120d" stroke-width="1.4"/>
+<path d="M 48.81 80.52 A 7.2 7.2 0 0 1 59.68 72.82" fill="none" stroke="#422a16" stroke-width="1.8" opacity="0.28"/>
+<path d="M 59.99 75.12 A 5.76 5.76 0 0 1 59.54 81.55" fill="none" stroke="#c23b26" stroke-width="2.2" opacity="0.78"/>
+<line x1="51.49" y1="81.51" x2="50.52" y2="82.48" stroke="#1b120d" stroke-width="1.3"/>
+<line x1="49.73" y1="79.71" x2="48.97" y2="79.96" stroke="#1b120d" stroke-width="0.8"/>
+<line x1="50.09" y1="77.22" x2="48.74" y2="77.01" stroke="#1b120d" stroke-width="1.3"/>
+<line x1="50.51" y1="74.74" x2="49.87" y2="74.28" stroke="#1b120d" stroke-width="0.8"/>
+<line x1="52.74" y1="73.57" x2="52.12" y2="72.35" stroke="#1b120d" stroke-width="1.3"/>
+<line x1="55" y1="72.46" x2="55" y2="71.66" stroke="#1b120d" stroke-width="0.8"/>
+<line x1="57.26" y1="73.57" x2="57.88" y2="72.35" stroke="#1b120d" stroke-width="1.3"/>
+<line x1="59.49" y1="74.74" x2="60.13" y2="74.28" stroke="#1b120d" stroke-width="0.8"/>
+<line x1="59.91" y1="77.22" x2="61.26" y2="77.01" stroke="#9e2919" stroke-width="1.3"/>
+<line x1="60.27" y1="79.71" x2="61.03" y2="79.96" stroke="#9e2919" stroke-width="0.8"/>
+<line x1="58.51" y1="81.51" x2="59.48" y2="82.48" stroke="#9e2919" stroke-width="1.3"/>
+<circle cx="55" cy="78" r="4.03" fill="none" stroke="#3e281b" stroke-width="0.8" opacity="0.45"/>
+<polygon points="59.2,74.72 55.99,79.26 53.64,79.06 54.01,76.74" fill="#1b120d" stroke="#1b120d" stroke-width="0.8"/>
+<circle cx="55" cy="78" r="2.6" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="1.2"/>
+<path d="M 50.54 76.42 Q 50.97 73.25 54.14 73.25" fill="none" stroke="#ffffff" stroke-width="1.8" opacity="0.52"/>
+<circle cx="57.59" cy="81.02" r="1.2" fill="#fff6de" opacity="0.38"/>
+      <!-- Tiny emerald belly lamp & rivets -->
+      <circle cx="43" cy="91" r="2.2" fill="#5ce082" stroke="#1b120d" stroke-width="0.9"/>
+      <circle cx="67" cy="91" r="2.2" fill="#f58b38" stroke="#1b120d" stroke-width="0.9"/>
+      <g><circle cx="41.38" cy="68.48" r="1.58" fill="#120905" opacity="0.45"/><circle cx="41" cy="68" r="1.5" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="40.52" cy="67.52" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+      <g><circle cx="69.38" cy="68.48" r="1.58" fill="#120905" opacity="0.45"/><circle cx="69" cy="68" r="1.5" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="68.52" cy="67.52" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+    </g>
+
+    <!-- Copper neck collar -->
+    <rect x="40" y="54" width="30" height="7.5" rx="3" fill="url(#copper-horiz)" stroke="#1b120d" stroke-width="2.0"/>
+
+    <!-- Domed Victorian brass head -->
+    <g>
+      <path d="M 32 54 C 32 23 78 23 78 54 Z" fill="url(#brass-rad)" stroke="#1b120d" stroke-width="2.6"/>
+      <!-- Center vertical seam strip with rivets -->
+      <line x1="55" y1="26" x2="55" y2="39" stroke="#1b120d" stroke-width="1.6" opacity="0.6"/>
+      <g><circle cx="55.35" cy="31.45" r="1.47" fill="#120905" opacity="0.45"/><circle cx="55" cy="31" r="1.4" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="54.55" cy="30.55" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+      <g><circle cx="37.35" cy="50.45" r="1.47" fill="#120905" opacity="0.45"/><circle cx="37" cy="50" r="1.4" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="36.55" cy="49.55" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+      <g><circle cx="73.35" cy="50.45" r="1.47" fill="#120905" opacity="0.45"/><circle cx="73" cy="50" r="1.4" fill="url(#copper-rad)" stroke="#1b120d" stroke-width="0.8"/><circle cx="72.55" cy="49.55" r="0.7" fill="#fff3cf" opacity="0.82"/></g>
+      <!-- Head lower visor rim & cute riveted speaker grill mouth -->
+      <rect x="30" y="51" width="50" height="5.5" rx="2.7" fill="url(#copper-horiz)" stroke="#1b120d" stroke-width="1.9"/>
+      <rect x="47" y="56.5" width="16" height="4.8" rx="2" fill="#2c1d14" stroke="#1b120d" stroke-width="1.2"/>
+      <line x1="51" y1="57" x2="51" y2="61" stroke="url(#brass-vert)" stroke-width="1.1"/>
+      <line x1="55" y1="57" x2="55" y2="61" stroke="url(#brass-vert)" stroke-width="1.1"/>
+      <line x1="59" y1="57" x2="59" y2="61" stroke="url(#brass-vert)" stroke-width="1.1"/>
+      <!-- Warm specular dome highlight -->
+      <path d="M 39 40 C 40 31 46 28 52 28" fill="none" stroke="#fff3cf" stroke-width="2.6" opacity="0.68"/>
+      <!-- Two warm glowing amber optic eyes -->
+      <circle cx="45" cy="44" r="9.5" fill="url(#glow-amber)" opacity="0.52"/>
+      <circle cx="65" cy="44" r="9.5" fill="url(#glow-amber)" opacity="0.52"/>
+      <circle cx="45" cy="44" r="6.8" fill="url(#iron-lin)" stroke="#1b120d" stroke-width="1.8"/>
+      <circle cx="65" cy="44" r="6.8" fill="url(#iron-lin)" stroke="#1b120d" stroke-width="1.8"/>
+      <circle cx="45" cy="44" r="4.6" fill="#ffcf54" stroke="#a65214" stroke-width="0.9"/>
+      <circle cx="65" cy="44" r="4.6" fill="#ffcf54" stroke="#a65214" stroke-width="0.9"/>
+      <circle cx="43.3" cy="42.4" r="1.6" fill="#fffdf0"/>
+      <circle cx="63.3" cy="42.4" r="1.6" fill="#fffdf0"/>
+    </g>
+    
+</svg>

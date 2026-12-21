@@ -6,7 +6,10 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import math
 import os
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -34,6 +37,11 @@ except (ImportError, ValueError):
     GLibUnix = None
 
 import core.telemetry as _telemetry  # noqa: E402
+try:
+    import core.accounts as _accounts  # noqa: E402
+except ImportError:
+    _accounts = None
+from core.model_router import format_routing_reason, refresh_available_models  # noqa: E402
 from core.telemetry import (  # noqa: E402
     HEAVY_SIZE_MB,
     RUNTIME_DIR,
@@ -113,7 +121,7 @@ window {
 }
 
 .hq-tabs {
-    padding: 6px 12px;
+    padding: 6px 10px;
     background-color: rgba(17, 17, 27, 0.45);
     border-bottom: 1px solid rgba(69, 71, 90, 0.45);
 }
@@ -124,9 +132,9 @@ button.tab-btn {
     color: #a6adc8;
     border: 1px solid transparent;
     border-radius: 99px;
-    padding: 5px 12px;
+    padding: 5px 9px;
     font-weight: 600;
-    font-size: 11.5px;
+    font-size: 11px;
     box-shadow: none;
 }
 
@@ -306,6 +314,20 @@ scrollbar slider {
     font-weight: bold;
 }
 
+.chat-combo-compact button {
+    padding: 2px 8px;
+    font-size: 10.5px;
+}
+
+.chat-combo button:disabled,
+.chat-combo:disabled button,
+.chat-combo:disabled button * {
+    background-color: rgba(30, 30, 46, 0.55);
+    color: #6c7086;
+    border-color: rgba(69, 71, 90, 0.42);
+    opacity: 0.58;
+}
+
 .bubble-user {
     background-color: rgba(137, 180, 250, 0.22);
     border: 1px solid rgba(137, 180, 250, 0.48);
@@ -342,6 +364,11 @@ scrollbar slider {
     background-color: rgba(148, 226, 213, 0.1);
     border-radius: 99px;
     padding: 2px 9px;
+}
+
+.bubble-tool-wrap {
+    border-radius: 10px;
+    padding: 5px 10px;
 }
 
 .chat-tabs-bar {
@@ -489,6 +516,11 @@ dialog.rename-dialog .dialog-action-area {
     color: #f38ba8;
     font-size: 11px;
 }
+
+.account-warn {
+    color: #fab387;
+    font-size: 11px;
+}
 """
 
 
@@ -522,6 +554,7 @@ class ControlPanel:
         selected_agent: str | None = None,
         initial_conv_id: str | None = None,
         initial_prompt: str | None = None,
+        initial_model: str | None = None,
         on_quit: Callable[[], Any] | None = None,
     ) -> None:
         self.roster = load_roster()
@@ -535,13 +568,25 @@ class ControlPanel:
         self._search_timer: int | None = None
         self._refresh_inflight = False
         self._pending_conv_refresh = False
+        self._pending_conv_force_refresh = False
         self._deferred_conv_rebuild = False
+        self._deferred_context_rebuild = False
+        self._deferred_accounts_rebuild = False
+        self._privacy_toggled_gen = 0
+        self._is_shut_down = False
         self.confirm_delete_id: str | None = None
         self._rename_dialog: Gtk.Dialog | None = None
         self._quit_dialog: Gtk.Dialog | None = None
+        self._account_dialog: Gtk.Dialog | None = None
         self._on_quit_cb = on_quit
         self.status_msg = "Prêt • Échap masque sans stopper la tâche"
         self._quota_refresh_inflight = False
+        self._quota_refresh_pending_force = False
+        self._account_switch_inflight = False
+        self._account_switch_thread: threading.Thread | None = None
+        self._accounts_info: dict[str, Any] | None = None
+        self._account_active_id = ""
+        self._account_action_buttons: list[tuple[Gtk.Button, bool]] = []
 
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
@@ -602,7 +647,7 @@ class ControlPanel:
         root_box.pack_start(header, False, False, 0)
 
         # Tabs
-        tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         tabs_bar.get_style_context().add_class("hq-tabs")
         self.tab_buttons: dict[str, Gtk.Button] = {}
         for tid, label in [
@@ -610,6 +655,7 @@ class ControlPanel:
             ("conversations", "󰭹  Historique"),
             ("agents", "󰚩  Bureaux"),
             ("context", "󰘚  Contexte"),
+            ("accounts", "󰀄  Comptes"),
             ("events", "󰋚  Journal"),
         ]:
             btn = make_button(label, "tab-btn", lambda _b, key=tid: self._switch_tab(key))
@@ -625,6 +671,7 @@ class ControlPanel:
             self.roster,
             on_status=self._set_status,
             on_conversation_changed=self._on_chat_conversation_changed,
+            on_refresh_routing=lambda: self._refresh_quota_async(force=False),
         )
         self.chat_view.set_margin_top(8)
         self.chat_view.set_margin_bottom(8)
@@ -657,20 +704,25 @@ class ControlPanel:
         self._rebuild_content()
         self.window.show_all()
 
+        explicit_model = str(initial_model).strip().lower() or None if initial_model is not None else None
         if initial_conv_id:
             conv = next((c for c in self.snapshot["conversations"] if c["id"] == initial_conv_id), None)
             self.chat_view.open_conversation(
                 initial_conv_id,
                 title=conv["title"] if conv else initial_conv_id[:8],
                 agent_id=(conv.get("agent_id") or selected_agent or "ceo") if conv else (selected_agent or "ceo"),
+                model=explicit_model,
             )
             if initial_prompt:
                 self.chat_view.send_prompt(initial_prompt)
         elif initial_tab == "chat":
-            self.chat_view.start_new(selected_agent or "ceo", initial_prompt=initial_prompt)
+            self.chat_view.start_new(selected_agent or "ceo", initial_prompt=initial_prompt, model=explicit_model)
+        elif explicit_model is not None:
+            self.chat_view.set_selected_model(explicit_model)
 
         GLib.timeout_add(3000, self._periodic_refresh)
         self._refresh_quota_async(force=False)
+        self._trigger_async_refresh(rebuild_conversations=False)
 
     def _on_window_clear(self, _widget: Gtk.Widget, cr: cairo.Context) -> bool:
         cr.save()
@@ -684,30 +736,37 @@ class ControlPanel:
         self._hide_panel()
         return True
 
+    def _close_dialogs(self) -> None:
+        for attr in ("_rename_dialog", "_quit_dialog", "_account_dialog"):
+            dlg = getattr(self, attr, None)
+            if dlg is not None:
+                setattr(self, attr, None)
+                dlg.destroy()
+
     def _hide_panel(self) -> None:
-        if self._rename_dialog is not None:
-            self._rename_dialog.destroy()
-            self._rename_dialog = None
-        if self._quit_dialog is not None:
-            self._quit_dialog.destroy()
-            self._quit_dialog = None
+        self._close_dialogs()
         self.window.hide()
         n_run = self.chat_view.running_count()
         if n_run > 0:
             self._set_status(f"{n_run} tâche(s) active(s) en arrière-plan • Super+A pour rouvrir")
 
     def _execute_quit(self) -> None:
-        if self._rename_dialog is not None:
-            self._rename_dialog.destroy()
-            self._rename_dialog = None
-        if self._quit_dialog is not None:
-            self._quit_dialog.destroy()
-            self._quit_dialog = None
+        self._close_dialogs()
         if self._on_quit_cb is not None:
             self._on_quit_cb()
         else:
-            self.chat_view.shutdown()
+            if not self._is_shut_down:
+                self._is_shut_down = True
+                self.chat_view.shutdown()
+                self.join_background_threads(timeout=5.0)
             Gtk.main_quit()
+
+    def join_background_threads(self, timeout: float = 5.0) -> None:
+        t = self._account_switch_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        if self._account_switch_thread is t and (t is None or not t.is_alive()):
+            self._account_switch_thread = None
 
     def _on_quit(self) -> None:
         n_run = self.chat_view.running_count()
@@ -794,8 +853,10 @@ class ControlPanel:
             aid = payload.get("agent")
             cid = payload.get("conv")
             prompt = payload.get("prompt")
+            raw_model = payload.get("model")
+            explicit_model = str(raw_model).strip().lower() or None if raw_model is not None else None
             self._show_panel()
-            if cid or aid or prompt:
+            if cid or aid or prompt or explicit_model is not None:
                 self.current_tab = "chat"
                 self._update_tab_styles()
                 self.stack.set_visible_child_name("chat")
@@ -805,11 +866,14 @@ class ControlPanel:
                         cid,
                         title=conv["title"] if conv else cid[:8],
                         agent_id=(conv.get("agent_id") or aid or "ceo") if conv else (aid or "ceo"),
+                        model=explicit_model,
                     )
                     if prompt:
                         self.chat_view.send_prompt(prompt)
-                else:
-                    self.chat_view.start_new(aid or "ceo", initial_prompt=prompt)
+                elif aid or prompt:
+                    self.chat_view.start_new(aid or "ceo", initial_prompt=prompt, model=explicit_model)
+                elif explicit_model is not None:
+                    self.chat_view.set_selected_model(explicit_model)
                 return
             if tab in self.tab_buttons:
                 self._switch_tab(str(tab))
@@ -846,8 +910,11 @@ class ControlPanel:
         self.confirm_delete_id = None
         self._update_tab_styles()
         self._rebuild_content()
+        if tab_id == "accounts" and self._accounts_info is None:
+            self._trigger_async_refresh()
 
     def _clear_content(self) -> None:
+        self._account_action_buttons = []
         for child in self.content_box.get_children():
             self.content_box.remove(child)
 
@@ -863,6 +930,8 @@ class ControlPanel:
             self._build_agents_tab()
         elif self.current_tab == "context":
             self._build_context_tab()
+        elif self.current_tab == "accounts":
+            self._build_accounts_tab()
         else:
             self._build_events_tab()
         self.content_box.show_all()
@@ -873,53 +942,154 @@ class ControlPanel:
         if force_rebuild:
             self._rebuild_content()
 
+    def _fetch_accounts_info(self, check_server: bool = False) -> dict[str, Any]:
+        if _accounts is None or not callable(getattr(_accounts, "list_accounts", None)):
+            return {
+                "slots": [],
+                "active_account_id": "",
+                "keyring_active": False,
+                "server_active": None,
+                "pending_restore_files": [],
+                "blocking_agy_count": 0,
+                "error": "Module multi-comptes indisponible.",
+            }
+        try:
+            fn = _accounts.list_accounts
+            if check_server:
+                try:
+                    params = inspect.signature(fn).parameters
+                    has_kw = "include_server_status" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    has_kw = False
+                if has_kw:
+                    try:
+                        info = fn(include_server_status=True)
+                    except TypeError as exc:
+                        if "include_server_status" in str(exc):
+                            info = fn()
+                        else:
+                            raise
+                else:
+                    info = fn()
+            else:
+                info = fn()
+            if isinstance(info, dict):
+                return info
+            return {
+                "slots": [],
+                "active_account_id": "",
+                "keyring_active": False,
+                "server_active": None,
+                "pending_restore_files": [],
+                "blocking_agy_count": 0,
+                "error": "Réponse list_accounts invalide.",
+            }
+        except Exception as exc:
+            return {
+                "slots": [],
+                "active_account_id": "",
+                "keyring_active": False,
+                "server_active": None,
+                "pending_restore_files": [],
+                "blocking_agy_count": 0,
+                "error": f"Comptes indisponibles : {exc}",
+            }
+
     def _periodic_refresh(self) -> bool:
         if not self.window.get_visible() or self._refresh_inflight:
             return True
         self._refresh_inflight = True
+        check_server = self.current_tab == "accounts"
+        req_privacy_gen = self._privacy_toggled_gen
+
         def _worker() -> None:
             snap = None
             try:
                 snap = collect_snapshot()
             except Exception:
                 pass
-            GLib.idle_add(self._apply_periodic_refresh, snap)
+            acct_info = self._fetch_accounts_info(check_server=check_server)
+            GLib.idle_add(self._apply_periodic_refresh, snap, acct_info, req_privacy_gen)
+
         threading.Thread(target=_worker, daemon=True).start()
         return True
 
     def _trigger_async_refresh(self, rebuild_conversations: bool = False) -> None:
+        self._refresh_async(force_rebuild=False, force_refresh=False, rebuild_conversations=rebuild_conversations)
+
+    def _refresh_async(
+        self,
+        force_rebuild: bool = False,
+        force_refresh: bool = False,
+        rebuild_conversations: bool = False,
+    ) -> None:
         if rebuild_conversations:
+            self._deferred_conv_rebuild = True
+        if force_rebuild:
+            self._deferred_context_rebuild = True
+            self._deferred_accounts_rebuild = True
             self._deferred_conv_rebuild = True
         if self._refresh_inflight:
             self._pending_conv_refresh = True
+            if force_refresh:
+                self._pending_conv_force_refresh = True
             return
         self._refresh_inflight = True
+        check_server = self.current_tab == "accounts"
+        req_privacy_gen = self._privacy_toggled_gen
 
         def _worker() -> None:
             snap = None
             try:
-                snap = _collect_snapshot()
+                snap = _collect_snapshot(force_refresh=force_refresh)
             except Exception:
                 pass
-            GLib.idle_add(self._apply_periodic_refresh, snap)
+            acct_info = self._fetch_accounts_info(check_server=check_server)
+            GLib.idle_add(self._apply_periodic_refresh, snap, acct_info, req_privacy_gen)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _apply_periodic_refresh(self, snap: dict[str, Any] | None) -> bool:
+    def _apply_periodic_refresh(
+        self,
+        snap: dict[str, Any] | None,
+        acct_info: dict[str, Any] | None = None,
+        privacy_gen: int | None = None,
+    ) -> bool:
         self._refresh_inflight = False
-        if snap is not None:
-            self.snapshot = snap
-            self._render_header()
-        focus = self.window.get_focus()
-        if not isinstance(focus, Gtk.Entry):
-            if self.current_tab in ("context", "events"):
-                self._rebuild_content()
-            elif self.current_tab == "conversations" and self._deferred_conv_rebuild:
-                self._deferred_conv_rebuild = False
-                self._rebuild_content()
+        stale_privacy = privacy_gen is not None and privacy_gen != self._privacy_toggled_gen
+        if not stale_privacy:
+            if snap is not None:
+                self.snapshot = snap
+                self._render_header()
+            if acct_info is not None:
+                self._accounts_info = acct_info
+            focus = self.window.get_focus()
+            if not isinstance(focus, Gtk.Entry):
+                if self.current_tab == "context":
+                    self._deferred_context_rebuild = False
+                    self._rebuild_content()
+                elif self.current_tab == "accounts":
+                    if self._account_dialog is None:
+                        self._deferred_accounts_rebuild = False
+                        self._rebuild_content()
+                elif self.current_tab == "events":
+                    self._rebuild_content()
+                elif self.current_tab == "conversations" and self._deferred_conv_rebuild:
+                    self._deferred_conv_rebuild = False
+                    self._rebuild_content()
+        elif self.window.get_visible():
+            self._pending_conv_refresh = True
         if self._pending_conv_refresh and self.window.get_visible():
+            next_force_refresh = self._pending_conv_force_refresh
             self._pending_conv_refresh = False
-            self._trigger_async_refresh(rebuild_conversations=self._deferred_conv_rebuild)
+            self._pending_conv_force_refresh = False
+            self._refresh_async(
+                force_rebuild=False,
+                force_refresh=next_force_refresh,
+                rebuild_conversations=False,
+            )
         return False
 
     def _run_bg(self, fn, on_done) -> None:
@@ -1451,6 +1621,9 @@ class ControlPanel:
         rec_card.pack_start(row, False, False, 2)
         self.content_box.pack_start(rec_card, False, False, 0)
 
+        # Compact account summary card (full management in dedicated "accounts" tab)
+        self.content_box.pack_start(self._build_account_compact_card(s), False, False, 0)
+
         # Multi-session usage & official remaining quotas card (Observatoire Usage & Tokens)
         usage = s.get("usage") or {}
         quota = usage.get("quota") or {}
@@ -1466,8 +1639,8 @@ class ControlPanel:
                 if not grp:
                     continue
                 for wlabel, pkey, rkey, pace_key in [
-                    (f"{glabel} — 5h", "five_hour_remaining_pct", "five_hour_reset_in", "gemini_5h_pace" if gkey == "gemini" else ""),
-                    (f"{glabel} — Hebdo", "weekly_remaining_pct", "weekly_reset_in", "gemini_7d_pace" if gkey == "gemini" else ""),
+                    (f"{glabel} — 5h", "five_hour_remaining_pct", "five_hour_reset_in", "gemini_5h_pace" if gkey == "gemini" else "third_party_5h_pace"),
+                    (f"{glabel} — Hebdo", "weekly_remaining_pct", "weekly_reset_in", "gemini_7d_pace" if gkey == "gemini" else "third_party_7d_pace"),
                 ]:
                     pval = grp.get(pkey)
                     if not isinstance(pval, (int, float)):
@@ -1493,6 +1666,25 @@ class ControlPanel:
         else:
             err = str(quota.get("error") or "Chargement des quotas officiels…")
             usage_card.pack_start(make_label(err, "card-meta", wrap=True), False, False, 0)
+        routing = usage.get("routing") if isinstance(usage.get("routing"), dict) else {}
+        rec_label = str(routing.get("recommended_label") or "").strip()
+        if rec_label:
+            avail = bool(routing.get("available"))
+            reason_txt = format_routing_reason(routing.get("reason"))
+            route_txt = f"{rec_label} ({reason_txt})" if reason_txt else rec_label
+            route_cls = "badge badge-mauve" if avail else "badge badge-yellow"
+            route_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            route_row.pack_start(make_label("Routage auto :", "card-meta"), True, True, 0)
+            route_badge = make_label(route_txt, route_cls)
+            tip_parts = []
+            if routing.get("recommended_model"):
+                tip_parts.append(f"Modèle recommandé : {routing['recommended_model']}")
+            if routing.get("stale"):
+                tip_parts.append("Quota en cache périmé — actualisation recommandée")
+            if tip_parts:
+                route_badge.set_tooltip_text("\n".join(tip_parts))
+            route_row.pack_start(route_badge, False, False, 0)
+            usage_card.pack_start(route_row, False, False, 3)
         usage_card.pack_start(
             make_label(
                 f"7 derniers jours : {format_tokens(int(usage.get('last_7d_tokens', 0)))}   •   "
@@ -1629,22 +1821,909 @@ class ControlPanel:
         )
         self.content_box.pack_start(ctrl_card, False, False, 0)
 
+    def _parse_accounts_state(self, s: dict[str, Any] | None = None) -> dict[str, Any]:
+        snap = self.snapshot if s is None else s
+        privacy_on = bool(snap.get("privacy_mode", False))
+        snap_acct = snap.get("account") if isinstance(snap.get("account"), dict) else {}
+        module_ok = _accounts is not None and callable(getattr(_accounts, "list_accounts", None))
+        info = self._accounts_info
+        loading = module_ok and info is None
+
+        slots: list[dict[str, Any]] = []
+        active_id = ""
+        keyring_active = False
+        server_active: bool | None = None
+        blocking_count = 0
+        blocking_err = ""
+        registry_err = ""
+        load_err = ""
+        pending_restore: list[str] = []
+
+        if not module_ok:
+            load_err = "Module multi-comptes indisponible."
+        elif isinstance(info, dict):
+            load_err = str(info.get("error") or "").strip()
+            registry_err = str(info.get("registry_error") or "").strip()
+            active_id = str(info.get("active_account_id") or "").strip()
+            keyring_active = bool(info.get("keyring_active", False))
+            raw_srv = info.get("server_active") if "server_active" in info else info.get("agy_server_active")
+            server_active = True if raw_srv is True else (False if raw_srv is False else None)
+            raw_blocking = info.get("blocking_agy_count", 0)
+            if not isinstance(raw_blocking, bool):
+                try:
+                    blocking_count = int(raw_blocking or 0)
+                except (TypeError, ValueError):
+                    blocking_count = 0
+            blocking_err = str(info.get("blocking_agy_error") or "").strip()
+            raw_pending = info.get("pending_restore_files")
+            if isinstance(raw_pending, (list, tuple, set)):
+                pending_restore = [str(p).strip() for p in raw_pending if str(p).strip()]
+            elif raw_pending:
+                pending_restore = [str(raw_pending).strip()]
+            slots = [sl for sl in (info.get("slots") or []) if isinstance(sl, dict) and str(sl.get("id") or "").strip()]
+
+        active_slot = next((sl for sl in slots if str(sl.get("id") or "").strip() == active_id), None)
+        if active_slot is None:
+            active_slot = next((sl for sl in slots if sl.get("is_active")), None)
+        if active_slot is not None and not active_id:
+            active_id = str(active_slot.get("id") or "").strip()
+
+        if active_slot is not None:
+            active_label = str(active_slot.get("label") or active_id).strip()
+            active_email = "" if privacy_on else str(active_slot.get("email_masked") or "").strip()
+            active_display = f"{active_label} ({active_email})" if active_email else active_label
+        elif not slots:
+            active_label = ""
+            active_email = ""
+            active_display = "Compte par défaut (non enregistré)"
+        else:
+            snap_label = str(snap_acct.get("label") or snap_acct.get("id") or "").strip()
+            active_label = snap_label
+            active_email = "" if (privacy_on or not snap_label) else str(snap_acct.get("email_masked") or "").strip()
+            if active_label:
+                active_display = f"{active_label} ({active_email})" if active_email else active_label
+            else:
+                active_display = "Compte par défaut (non enregistré)"
+
+        self._account_active_id = active_id
+
+        return {
+            "module_ok": module_ok,
+            "loading": loading,
+            "privacy_on": privacy_on,
+            "snap_acct": snap_acct,
+            "slots": slots,
+            "active_id": active_id,
+            "active_slot": active_slot,
+            "active_label": active_label,
+            "active_email": active_email,
+            "active_display": active_display,
+            "keyring_active": keyring_active,
+            "server_active": server_active,
+            "blocking_count": blocking_count,
+            "blocking_err": blocking_err,
+            "registry_err": registry_err,
+            "pending_restore": pending_restore,
+            "load_err": load_err,
+        }
+
+    def _build_account_compact_card(self, s: dict[str, Any]) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.get_style_context().add_class("card")
+        st = self._parse_accounts_state(s)
+        if not st["module_ok"]:
+            summary = "Compte agy : module indisponible"
+        elif st["active_slot"] is not None:
+            summary = f"Compte agy : {st['active_display']}"
+        elif st["loading"]:
+            snap_acct = st["snap_acct"]
+            snap_label = str(snap_acct.get("label") or snap_acct.get("id") or "").strip()
+            if snap_label:
+                snap_email = "" if st["privacy_on"] else str(snap_acct.get("email_masked") or "").strip()
+                disp = f"{snap_label} ({snap_email})" if snap_email else snap_label
+                summary = f"Compte agy : {disp}"
+            else:
+                summary = "Compte agy : chargement…"
+        else:
+            summary = f"Compte agy : {st['active_display']}"
+        card.pack_start(make_label(summary, "card-title", ellipsize=True), True, True, 0)
+        card.pack_start(
+            make_button("Gérer →", "pill-btn pill-primary", lambda *_: self._switch_tab("accounts")),
+            False,
+            False,
+            0,
+        )
+        return card
+
+    # ─── TAB 4 : COMPTES GOOGLE AGY ─────────────────────────────────────────
+    def _build_accounts_tab(self) -> None:
+        st = self._parse_accounts_state()
+        note = "Les conversations et titres personnalisés restent communs à tous les comptes."
+
+        if not st["module_ok"]:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("card")
+            card.pack_start(make_label("󰀄  Comptes Google agy", "card-title"), False, False, 0)
+            card.pack_start(
+                make_label("Module multi-comptes indisponible.", "dialog-error", wrap=True),
+                False,
+                False,
+                0,
+            )
+            self.content_box.pack_start(card, False, False, 0)
+            self.content_box.pack_start(make_label(note, "card-meta", wrap=True), False, False, 4)
+            return
+
+        if st["loading"]:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.get_style_context().add_class("card")
+            card.pack_start(make_label("󰀄  Comptes Google agy", "card-title"), False, False, 0)
+            card.pack_start(make_label("Chargement des comptes…", "card-meta"), False, False, 0)
+            self.content_box.pack_start(card, False, False, 0)
+            self.content_box.pack_start(make_label(note, "card-meta", wrap=True), False, False, 4)
+            return
+
+        # Header card
+        header_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        header_card.get_style_context().add_class("card")
+        htop = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        htop.pack_start(make_label("󰀄  Comptes Google agy", "card-title"), True, True, 0)
+        if st["active_slot"] is not None:
+            htop.pack_start(make_label("Actif", "badge badge-green"), False, False, 0)
+        else:
+            htop.pack_start(make_label("Non enregistré", "badge badge-yellow"), False, False, 0)
+        header_card.pack_start(htop, False, False, 0)
+
+        active_txt = f"Compte actif : {st['active_display']}"
+        header_card.pack_start(make_label(active_txt, "card-meta", wrap=True), False, False, 0)
+
+        if st["load_err"]:
+            header_card.pack_start(make_label(f"⚠ {st['load_err']}", "dialog-error", wrap=True), False, False, 0)
+        if st["registry_err"]:
+            header_card.pack_start(
+                make_label(f"⚠ Registre : {st['registry_err']}", "dialog-error", wrap=True),
+                False,
+                False,
+                0,
+            )
+        if st["pending_restore"]:
+            files_txt = ", ".join(st["pending_restore"])
+            header_card.pack_start(
+                make_label(
+                    f"⚠ Restauration en attente : {files_txt}",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+        if st["keyring_active"]:
+            header_card.pack_start(
+                make_label("⚠ Trousseau D-Bus actif — bascule bloquée", "account-warn", wrap=True),
+                False,
+                False,
+                0,
+            )
+        if st["server_active"] is True:
+            header_card.pack_start(
+                make_label("⚠ Serveur agy actif — bascule bloquée", "account-warn", wrap=True),
+                False,
+                False,
+                0,
+            )
+        if st["blocking_count"] > 0:
+            header_card.pack_start(
+                make_label(
+                    f"⚠ {st['blocking_count']} processus agy actif(s) — ferme les autres sessions agy pour basculer ou ajouter",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+        elif st["blocking_count"] < 0 and st["blocking_err"]:
+            header_card.pack_start(
+                make_label(f"⚠ Processus agy : {st['blocking_err']}", "account-warn", wrap=True),
+                False,
+                False,
+                0,
+            )
+        self.content_box.pack_start(header_card, False, False, 0)
+
+        # Slots list
+        slots = st["slots"]
+        self.content_box.pack_start(
+            make_label(f"Comptes enregistrés ({len(slots)})", "section-title"),
+            False,
+            False,
+            0,
+        )
+        if not slots:
+            empty_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            empty_card.get_style_context().add_class("card")
+            empty_card.pack_start(
+                make_label(
+                    "Aucun compte enregistré pour l'instant.\n"
+                    "Enregistre ton compte actuel pour pouvoir en ajouter un second et basculer.",
+                    "card-meta",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+            self.content_box.pack_start(empty_card, False, False, 0)
+        else:
+            for sl in slots:
+                self.content_box.pack_start(
+                    self._build_account_slot_card(
+                        sl,
+                        privacy_on=st["privacy_on"],
+                        active_id=st["active_id"],
+                    ),
+                    False,
+                    False,
+                    0,
+                )
+
+        # Quick actions card
+        actions_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        actions_card.get_style_context().add_class("card")
+        actions_card.pack_start(make_label("Actions rapides", "card-title"), False, False, 0)
+        arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        save_btn = make_button(
+            "Enregistrer l'actuel",
+            "pill-btn pill-primary",
+            lambda *_: self._open_save_account_dialog(),
+        )
+        add_btn = make_button(
+            "+ Ajouter un compte",
+            "pill-btn pill-teal",
+            lambda *_: self._open_add_account_dialog(),
+        )
+        refresh_btn = make_button(
+            "↻  Rafraîchir",
+            "pill-btn",
+            lambda *_: self._on_refresh_accounts_clicked(),
+        )
+        self._account_action_buttons.append((save_btn, True))
+        self._account_action_buttons.append((add_btn, True))
+        arow.pack_start(save_btn, False, False, 0)
+        arow.pack_start(add_btn, False, False, 0)
+        arow.pack_start(refresh_btn, False, False, 0)
+        actions_card.pack_start(arow, False, False, 0)
+        self.content_box.pack_start(actions_card, False, False, 0)
+
+        # Discreet footer note
+        self.content_box.pack_start(make_label(note, "card-meta", wrap=True), False, False, 4)
+        self._update_account_action_sensitivity()
+
+    def _build_account_slot_card(
+        self,
+        sl: dict[str, Any],
+        *,
+        privacy_on: bool,
+        active_id: str,
+    ) -> Gtk.Widget:
+        sid = str(sl.get("id") or "").strip()
+        sl_label = str(sl.get("label") or sid).strip()
+        is_active = bool(sl.get("is_active")) or (bool(active_id) and sid == active_id)
+        has_token = bool(sl.get("has_token", True))
+
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.get_style_context().add_class("card")
+        if is_active:
+            card.get_style_context().add_class("card-active")
+
+        info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        title_row.pack_start(make_label(f"{sl_label} ({sid})", "card-title", ellipsize=True), False, False, 0)
+        if is_active:
+            title_row.pack_start(make_label("Actif", "badge badge-green"), False, False, 0)
+        info_box.pack_start(title_row, False, False, 0)
+
+        sub_parts: list[str] = []
+        if not privacy_on:
+            email_masked = str(sl.get("email_masked") or "").strip()
+            if email_masked:
+                sub_parts.append(email_masked)
+        q_raw = sl.get("quota_updated_at")
+        q_updated = (
+            float(q_raw)
+            if isinstance(q_raw, (int, float)) and not isinstance(q_raw, bool) and math.isfinite(float(q_raw))
+            else 0.0
+        )
+        if q_updated > 0:
+            q_bits: list[str] = []
+            g5 = sl.get("gemini_5h_pct")
+            tp5 = sl.get("tp_5h_pct")
+            if isinstance(g5, (int, float)) and not isinstance(g5, bool) and math.isfinite(float(g5)):
+                q_bits.append(f"G {g5:.0f}%")
+            if isinstance(tp5, (int, float)) and not isinstance(tp5, bool) and math.isfinite(float(tp5)):
+                q_bits.append(f"3P {tp5:.0f}%")
+            if q_bits:
+                sub_parts.append(" · ".join(q_bits))
+        if sub_parts:
+            info_box.pack_start(make_label("  •  ".join(sub_parts), "card-meta", ellipsize=True), False, False, 0)
+        if not has_token:
+            info_box.pack_start(
+                make_label("⚠ Token manquant dans le coffre", "dialog-error", wrap=True),
+                False,
+                False,
+                0,
+            )
+        card.pack_start(info_box, True, True, 0)
+
+        if not is_active:
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn_box.set_valign(Gtk.Align.CENTER)
+            switch_btn = make_button(
+                "Basculer",
+                "pill-btn pill-primary",
+                lambda _b, target=sid: self._on_switch_account_clicked(target),
+            )
+            if not has_token:
+                switch_btn.set_tooltip_text("Token absent du coffre — impossible de basculer")
+            del_btn = make_button(
+                "Supprimer",
+                "pill-btn pill-danger",
+                lambda _b, item=sl: self._open_remove_account_dialog(item),
+            )
+            self._account_action_buttons.append((switch_btn, has_token))
+            self._account_action_buttons.append((del_btn, True))
+            btn_box.pack_start(switch_btn, False, False, 0)
+            btn_box.pack_start(del_btn, False, False, 0)
+            card.pack_start(btn_box, False, False, 0)
+
+        return card
+
+    def _on_refresh_accounts_clicked(self) -> None:
+        self._set_status("Actualisation des comptes et quotas…")
+        self._refresh_async(force_rebuild=True, force_refresh=True)
+        self._refresh_quota_async(force=True)
+
+    def _update_account_action_sensitivity(self) -> None:
+        can_act = _accounts is not None and not self._account_switch_inflight
+        for btn, enabled_when_idle in self._account_action_buttons:
+            btn.set_sensitive(can_act and enabled_when_idle)
+
+    def _run_account_bg_op(
+        self,
+        *,
+        status_start: str,
+        fn: Callable[[], tuple[bool, str]],
+        on_success: Callable[[str], None],
+        default_ok_msg: str,
+        default_err_msg: str,
+        on_error: Callable[[str], str] | None = None,
+    ) -> None:
+        if self._account_switch_inflight:
+            self._set_status("Une opération sur les comptes est déjà en cours — patiente un instant.")
+            return
+        self._account_switch_inflight = True
+        self.chat_view.set_account_switch_busy(True)
+        self._update_account_action_sensitivity()
+        self._set_status(status_start)
+
+        def _done(res: tuple[bool, str]) -> bool:
+            try:
+                ok, msg = res
+                text = str(msg or "").strip()
+                if ok:
+                    on_success(text or default_ok_msg)
+                else:
+                    err_text = text or default_err_msg
+                    if on_error is not None:
+                        err_text = on_error(err_text)
+                    self._refresh_async(force_rebuild=True)
+                    self._set_status(err_text)
+            finally:
+                self._account_switch_inflight = False
+                self._account_switch_thread = None
+                self.chat_view.set_account_switch_busy(False)
+                self._update_account_action_sensitivity()
+            return False
+
+        def _worker() -> None:
+            try:
+                res = fn()
+            except Exception as exc:
+                res = (False, f"Erreur opération compte : {exc}")
+            GLib.idle_add(_done, res)
+
+        t = threading.Thread(target=_worker, daemon=True)
+        self._account_switch_thread = t
+        try:
+            t.start()
+        except Exception as exc:
+            self._account_switch_inflight = False
+            self._account_switch_thread = None
+            self.chat_view.set_account_switch_busy(False)
+            self._update_account_action_sensitivity()
+            self._set_status(f"Erreur opération compte : {exc}")
+
+    def _on_switch_account_clicked(self, slot_id: str) -> None:
+        if self._account_switch_inflight or _accounts is None:
+            return
+        if self.chat_view.has_running_sessions():
+            self._set_status("Termine les sessions de chat actives avant de changer de compte.")
+            return
+        target_id = str(slot_id or "").strip()
+        if not target_id or target_id == self._account_active_id:
+            return
+
+        def _on_ok(msg: str) -> None:
+            self._account_active_id = target_id
+            self._refresh_quota_async(force=True)
+            self._refresh_async(force_rebuild=True, force_refresh=True)
+            self._set_status(msg)
+
+        self._run_account_bg_op(
+            status_start=f"Bascule vers le compte « {target_id} »…",
+            fn=lambda: _accounts.switch_account(target_id, refresh=False),
+            on_success=_on_ok,
+            default_ok_msg=f"Compte actif basculé vers « {target_id} ».",
+            default_err_msg="Bascule de compte refusée.",
+        )
+
+    def _create_account_dialog(self, title: str, width: int = 440) -> Gtk.Dialog:
+        if self._account_dialog is not None:
+            prev = self._account_dialog
+            self._account_dialog = None
+            prev.destroy()
+
+        dialog = Gtk.Dialog(
+            title=title,
+            transient_for=self.window,
+            modal=True,
+            destroy_with_parent=True,
+        )
+        dialog.set_decorated(False)
+        dialog.set_resizable(False)
+        dialog.set_default_size(width, -1)
+        dialog.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+        dialog.set_border_width(0)
+        dialog.set_app_paintable(True)
+        screen = dialog.get_screen()
+        rgba_visual = screen.get_rgba_visual() if screen else None
+        if rgba_visual is not None:
+            dialog.set_visual(rgba_visual)
+        dialog.connect("draw", self._on_window_clear)
+        dialog.get_style_context().add_class("rename-dialog")
+        self._account_dialog = dialog
+
+        def _on_destroy(_w: Gtk.Widget) -> None:
+            if self._account_dialog is dialog:
+                self._account_dialog = None
+                if self._deferred_accounts_rebuild and self.current_tab == "accounts":
+                    def _deferred_apply() -> bool:
+                        if (
+                            self._account_dialog is None
+                            and self.current_tab == "accounts"
+                            and self.window.get_visible()
+                        ):
+                            self._deferred_accounts_rebuild = False
+                            self._rebuild_content()
+                        return False
+                    GLib.idle_add(_deferred_apply)
+
+        dialog.connect("destroy", _on_destroy)
+        content = dialog.get_content_area()
+        content.set_border_width(0)
+        content.set_spacing(8)
+        action_area = dialog.get_action_area()
+        action_area.set_border_width(0)
+        action_area.set_spacing(6)
+        return dialog
+
+    def _validate_account_slot_id(self, slot_id: str) -> tuple[bool, str]:
+        if _accounts is None or not callable(getattr(_accounts, "validate_slot_id", None)):
+            return False, "Module multi-comptes indisponible."
+        try:
+            _accounts.validate_slot_id(slot_id)
+            return True, ""
+        except ValueError as exc:
+            return False, str(exc)
+
+    def _open_remove_account_dialog(self, slot: dict[str, Any]) -> None:
+        if self._account_switch_inflight or _accounts is None:
+            return
+        sid = str(slot.get("id") or "").strip()
+        if not sid:
+            return
+        sl_label = str(slot.get("label") or sid).strip()
+
+        dialog = self._create_account_dialog("Supprimer un compte", width=420)
+        content = dialog.get_content_area()
+        content.pack_start(
+            make_label(f"󰩺  Supprimer « {sl_label} » ({sid}) ?", "card-title", wrap=True),
+            False,
+            False,
+            0,
+        )
+        content.pack_start(
+            make_label(
+                "Ce compte sera retiré du coffre local uniquement. Aucun « agy logout » ne sera "
+                "exécuté et toutes vos conversations et titres personnalisés restent intacts.",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+
+        cancel_btn = dialog.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        del_btn = dialog.add_button("Supprimer", Gtk.ResponseType.OK)
+        cancel_btn.get_style_context().add_class("pill-btn")
+        del_btn.get_style_context().add_class("pill-btn")
+        del_btn.get_style_context().add_class("pill-danger")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def _on_response(_dlg: Gtk.Dialog, resp_id: int) -> None:
+            dialog.destroy()
+            if resp_id != Gtk.ResponseType.OK:
+                return
+            self._run_account_bg_op(
+                status_start=f"Suppression du compte « {sid} »…",
+                fn=lambda: _accounts.remove_account(sid),
+                on_success=lambda msg: (
+                    self._refresh_async(force_rebuild=True, force_refresh=True),
+                    self._set_status(msg),
+                ),
+                default_ok_msg=f"Compte « {sid} » supprimé du coffre.",
+                default_err_msg="Suppression du compte refusée.",
+            )
+
+        dialog.connect("response", _on_response)
+        dialog.show_all()
+
+    def _open_save_account_dialog(self) -> None:
+        if self._account_switch_inflight or _accounts is None:
+            return
+        dialog = self._create_account_dialog("Enregistrer le compte actuel")
+        content = dialog.get_content_area()
+        content.pack_start(make_label("󰆓  Enregistrer le compte actuel", "card-title"), False, False, 0)
+        content.pack_start(
+            make_label(
+                "Enregistre la session agy actuellement connectée dans le coffre local "
+                "(sans écraser une identité différente).",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+        if self.chat_view.has_running_sessions():
+            content.pack_start(
+                make_label(
+                    "⚠ Session de chat active : la sauvegarde lit le jeton courant sans l'interrompre.",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid.attach(make_label("ID", "card-meta"), 0, 0, 1, 1)
+        id_entry = Gtk.Entry()
+        id_entry.set_placeholder_text("acc1")
+        id_entry.set_hexpand(True)
+        id_entry.set_activates_default(True)
+        grid.attach(id_entry, 1, 0, 1, 1)
+
+        grid.attach(make_label("Nom", "card-meta"), 0, 1, 1, 1)
+        name_entry = Gtk.Entry()
+        name_entry.set_placeholder_text("Principal")
+        name_entry.set_hexpand(True)
+        name_entry.set_activates_default(True)
+        grid.attach(name_entry, 1, 1, 1, 1)
+        content.pack_start(grid, False, False, 0)
+
+        err_lbl = make_label("", "dialog-error", wrap=True)
+        err_lbl.set_no_show_all(True)
+        content.pack_start(err_lbl, False, False, 0)
+
+        cancel_btn = dialog.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        save_btn = dialog.add_button("Enregistrer", Gtk.ResponseType.OK)
+        cancel_btn.get_style_context().add_class("pill-btn")
+        save_btn.get_style_context().add_class("pill-btn")
+        save_btn.get_style_context().add_class("pill-primary")
+        save_btn.set_can_default(True)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        save_btn.grab_default()
+
+        def _format_save_err(err: str) -> str:
+            if "--force" in err:
+                return f"{err} (aucun écrasement forcé depuis le panneau)"
+            return err
+
+        def _on_response(_dlg: Gtk.Dialog, resp_id: int) -> None:
+            if resp_id != Gtk.ResponseType.OK:
+                dialog.destroy()
+                return
+            slot_id = id_entry.get_text().strip()
+            label = name_entry.get_text().strip()
+            ok_id, err_msg = self._validate_account_slot_id(slot_id)
+            if not ok_id:
+                err_lbl.set_text(err_msg)
+                err_lbl.show()
+                id_entry.grab_focus()
+                return
+            dialog.destroy()
+            disp = label or slot_id
+
+            def _on_ok(msg: str) -> None:
+                self._account_active_id = slot_id
+                self._refresh_async(force_rebuild=True, force_refresh=True)
+                self._set_status(msg)
+
+            self._run_account_bg_op(
+                status_start=f"Enregistrement du compte « {disp} »…",
+                fn=lambda: _accounts.save_current_account(slot_id, label),
+                on_success=_on_ok,
+                default_ok_msg=f"Compte « {disp} » ({slot_id}) sauvegardé.",
+                default_err_msg="Impossible d'enregistrer le compte.",
+                on_error=_format_save_err,
+            )
+
+        dialog.connect("response", _on_response)
+        dialog.show_all()
+        id_entry.grab_focus()
+
+    def _open_add_account_dialog(self) -> None:
+        if self._account_switch_inflight or _accounts is None:
+            return
+        st = self._parse_accounts_state()
+        dialog = self._create_account_dialog("Ajouter un compte", width=460)
+        content = dialog.get_content_area()
+        content.pack_start(make_label("󰐕  Ajouter un compte Google agy", "card-title"), False, False, 0)
+        content.pack_start(
+            make_label(
+                "Ouvre un terminal kitty pour connecter un nouveau compte sans exécuter « agy logout ».",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+
+        if not st["active_id"]:
+            content.pack_start(
+                make_label(
+                    "⚠ Compte actuel non enregistré : enregistre-le d'abord avec « Enregistrer l'actuel » "
+                    "avant d'en ajouter un autre.",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+        has_chat_session = bool(self.chat_view.has_running_sessions())
+        server_active = st["server_active"] is True
+        blocking_count = int(st["blocking_count"] or 0)
+        has_active_agy = has_chat_session or server_active or blocking_count > 0
+        if st["keyring_active"]:
+            content.pack_start(
+                make_label(
+                    "⚠ Trousseau D-Bus actif — ajout susceptible d'être bloqué.",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+        active_warn_lbl: Gtk.Label | None = None
+        if has_active_agy:
+            details: list[str] = []
+            if has_chat_session:
+                details.append("session de chat active dans le panneau")
+            if server_active:
+                details.append("serveur agy actif")
+            if blocking_count > 0:
+                details.append(f"{blocking_count} processus agy actif(s)")
+            content.pack_start(
+                make_label(
+                    f"⚠ Détecté : {', '.join(details)}.",
+                    "account-warn",
+                    wrap=True,
+                ),
+                False,
+                False,
+                0,
+            )
+            active_warn_lbl = make_label("", "account-warn", wrap=True)
+            content.pack_start(active_warn_lbl, False, False, 0)
+
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid.attach(make_label("ID", "card-meta"), 0, 0, 1, 1)
+        id_entry = Gtk.Entry()
+        id_entry.set_placeholder_text("acc2")
+        id_entry.set_hexpand(True)
+        id_entry.set_activates_default(True)
+        grid.attach(id_entry, 1, 0, 1, 1)
+
+        grid.attach(make_label("Nom", "card-meta"), 0, 1, 1, 1)
+        name_entry = Gtk.Entry()
+        name_entry.set_placeholder_text("Travail")
+        name_entry.set_hexpand(True)
+        name_entry.set_activates_default(True)
+        grid.attach(name_entry, 1, 1, 1, 1)
+        content.pack_start(grid, False, False, 0)
+
+        no_browser_chk = Gtk.CheckButton(label="Sans navigateur (--no-browser)")
+        content.pack_start(no_browser_chk, False, False, 0)
+        force_close_chk = Gtk.CheckButton(label="Fermer de force les sessions agy actives")
+        force_close_chk.set_active(True)
+        content.pack_start(force_close_chk, False, False, 0)
+
+        def _sync_active_warning(*_args: Any) -> None:
+            if active_warn_lbl is None:
+                return
+            if force_close_chk.get_active():
+                active_warn_lbl.set_text(
+                    "Les sessions agy actives (et le serveur agy) seront fermées de force avant la connexion."
+                )
+            else:
+                active_warn_lbl.set_text(
+                    "Des sessions agy actives bloqueront l'ajout si tu ne les fermes pas avant."
+                )
+
+        force_close_chk.connect("toggled", _sync_active_warning)
+        _sync_active_warning()
+
+        content.pack_start(
+            make_label(
+                "Ferme uniquement les processus agy et le serveur agy avant la connexion (ce panneau reste ouvert). "
+                "Sélectionne le 2e compte Google dans le navigateur (si le même compte est reconnecté "
+                "automatiquement, coche --no-browser et ouvre l'URL en navigation privée).",
+                "card-meta",
+                wrap=True,
+            ),
+            False,
+            False,
+            0,
+        )
+
+        err_lbl = make_label("", "dialog-error", wrap=True)
+        err_lbl.set_no_show_all(True)
+        content.pack_start(err_lbl, False, False, 0)
+
+        cancel_btn = dialog.add_button("Annuler", Gtk.ResponseType.CANCEL)
+        launch_btn = dialog.add_button("Ajouter", Gtk.ResponseType.OK)
+        cancel_btn.get_style_context().add_class("pill-btn")
+        launch_btn.get_style_context().add_class("pill-btn")
+        launch_btn.get_style_context().add_class("pill-teal")
+        launch_btn.set_can_default(True)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        launch_btn.grab_default()
+
+        def _on_response(_dlg: Gtk.Dialog, resp_id: int) -> None:
+            if resp_id != Gtk.ResponseType.OK:
+                dialog.destroy()
+                return
+            if self._account_switch_inflight:
+                err_lbl.set_text("Une opération sur les comptes est déjà en cours — patiente avant d'ajouter.")
+                err_lbl.show()
+                return
+            slot_id = id_entry.get_text().strip()
+            label = name_entry.get_text().strip()
+            no_browser = bool(no_browser_chk.get_active())
+            force_close = bool(force_close_chk.get_active())
+            ok_id, err_msg = self._validate_account_slot_id(slot_id)
+            if not ok_id:
+                err_lbl.set_text(err_msg)
+                err_lbl.show()
+                id_entry.grab_focus()
+                return
+
+            kitty_bin = shutil.which("kitty")
+            if not kitty_bin:
+                cli_parts = ["agentic", "account", "add", slot_id]
+                if label:
+                    cli_parts.append(f"--label={label}")
+                if no_browser:
+                    cli_parts.append("--no-browser")
+                if force_close:
+                    cli_parts.append("--force-close")
+                self._set_status(f"kitty introuvable — exécute : {shlex.join(cli_parts)}")
+                dialog.destroy()
+                return
+
+            cmd = [
+                kitty_bin, "--title", "AGY — Ajout de compte",
+                "sh", "-c",
+                '"$@"; rc=$?; echo ""; echo "Terminé (code $rc). Appuie sur Entrée pour fermer…"; read -r _ || true; exit "$rc"',
+                "agy-add-account",
+                sys.executable, str(AGENTIC_BIN), "account", "add", slot_id,
+            ]
+            if label:
+                cmd.append(f"--label={label}")
+            if no_browser:
+                cmd.append("--no-browser")
+            if force_close:
+                cmd.append("--force-close")
+            try:
+                subprocess.Popen(
+                    cmd,
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError as exc:
+                err_lbl.set_text(f"Impossible de lancer kitty : {exc}")
+                err_lbl.show()
+                return
+
+            disp = label or slot_id
+            if force_close:
+                self._set_status(
+                    f"Terminal ouvert (fermeture auto des sessions agy) pour ajouter « {disp} » "
+                    "— clique Rafraîchir une fois connecté."
+                )
+            else:
+                self._set_status(f"Terminal ouvert pour ajouter « {disp} » — clique Rafraîchir une fois connecté.")
+            dialog.destroy()
+
+        dialog.connect("response", _on_response)
+        dialog.show_all()
+        id_entry.grab_focus()
+
     def _refresh_quota_async(self, force: bool = False) -> None:
         if self._quota_refresh_inflight:
+            if force:
+                self._quota_refresh_pending_force = True
             return
         self._quota_refresh_inflight = True
         if force:
             self._set_status("Actualisation des quotas (agy usage)…")
-        def _done(res: dict[str, Any]) -> bool:
+
+        def _fetch() -> tuple[dict[str, Any], list[dict[str, str]] | None]:
+            try:
+                res = refresh_account_quota(force=force)
+            except Exception as exc:
+                res = {"ok": False, "error": f"Erreur quotas : {exc}"}
+            models: list[dict[str, str]] | None = None
+            try:
+                models = refresh_available_models(force=force)
+            except Exception:
+                models = None
+            return res, models
+
+        def _done(payload: tuple[dict[str, Any], list[dict[str, str]] | None]) -> bool:
+            res, models = payload
             self._quota_refresh_inflight = False
-            self._refresh(force_rebuild=(self.current_tab == "context" and self.window.get_visible()))
+            try:
+                self.chat_view.refresh_model_choices(models)
+            except Exception:
+                pass
+            if self._quota_refresh_pending_force:
+                self._quota_refresh_pending_force = False
+                self._refresh_quota_async(force=True)
+                return False
+            if self.current_tab == "accounts":
+                if self.window.get_visible():
+                    self._deferred_accounts_rebuild = True
+                    self._refresh_async(force_rebuild=False, force_refresh=False)
+            else:
+                self._refresh(force_rebuild=(self.current_tab == "context" and self.window.get_visible()))
             if force:
                 if res.get("ok"):
                     self._set_status("Quotas 5h et hebdo mis à jour.")
                 else:
                     self._set_status(str(res.get("error") or "Erreur quotas"))
             return False
-        self._run_bg(lambda: refresh_account_quota(force=force), _done)
+
+        self._run_bg(_fetch, _done)
 
     def _open_agent_chat(self, agent_id: str) -> None:
         self.current_tab = "chat"
@@ -1736,12 +2815,14 @@ class ControlPanel:
         if not ok:
             self._set_status(err)
             return True
+        self._privacy_toggled_gen += 1
+        self.snapshot["privacy_mode"] = target
         self._refresh(force_rebuild=False)
         self._set_status("Mode privé activé (titres et extraits masqués)." if target else "Mode privé désactivé.")
         GLib.idle_add(lambda: (self._rebuild_content() or False))
         return False
 
-    # ─── TAB 4 : JOURNAL ────────────────────────────────────────────────────
+    # ─── TAB 5 : JOURNAL ────────────────────────────────────────────────────
     def _build_events_tab(self) -> None:
         events = self.snapshot.get("events", [])
         if not events:
@@ -1770,10 +2851,11 @@ class ControlPanel:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tab", default="conversations", choices=["chat", "conversations", "agents", "context", "events"])
+    parser.add_argument("--tab", default="conversations", choices=["chat", "conversations", "agents", "context", "accounts", "events"])
     parser.add_argument("--agent", default=None)
     parser.add_argument("--conv", default=None)
     parser.add_argument("--prompt", default=None)
+    parser.add_argument("--model", default=None, help="Modèle initial : auto, gemini ou ID explicite")
     args = parser.parse_args()
 
     ensure_runtime_dir()
@@ -1785,6 +2867,7 @@ def main() -> int:
         selected_agent=args.agent,
         initial_conv_id=args.conv,
         initial_prompt=args.prompt,
+        initial_model=args.model,
         on_quit=lambda: _shutdown(),
     )
 
@@ -1797,7 +2880,11 @@ def main() -> int:
         nonlocal stopped
         if not stopped:
             stopped = True
-            panel.chat_view.shutdown()
+            panel._close_dialogs()
+            if not panel._is_shut_down:
+                panel._is_shut_down = True
+                panel.chat_view.shutdown()
+                panel.join_background_threads(timeout=5.0)
             pid_file.unlink(missing_ok=True)
             cmd_file.unlink(missing_ok=True)
             Gtk.main_quit()
@@ -1847,7 +2934,10 @@ def main() -> int:
     try:
         Gtk.main()
     finally:
-        panel.chat_view.shutdown()
+        if not panel._is_shut_down:
+            panel._is_shut_down = True
+            panel.chat_view.shutdown()
+            panel.join_background_threads(timeout=5.0)
         pid_file.unlink(missing_ok=True)
     return 0
 
