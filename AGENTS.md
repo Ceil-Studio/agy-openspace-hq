@@ -2,6 +2,14 @@
 
 Ce workspace héberge le réseau d'agents et de sous-agents **AGY OpenSpace** piloté par **Aria Vance (`ceo`)**, visualisé en direct dans un **diorama isométrique natif Hyprland/Waybar** (PyCairo, GTK3, `GtkLayerShell`, rendu *dirty rects*, occlusion Hyprland) et géré depuis Waybar.
 
+## Grille de triage (avant toute délégation)
+
+Décision prise **directement par le CEO (`ceo`)**, sans sous-agent de triage intermédiaire :
+
+- **Direct (0 délégation)** : question factuelle, diagnostic rapide ou modification simple en 1–2 étapes claires (risque faible). La règle QA bloquante reste applicable pour toute modification.
+- **1 sous-agent ciblé** : tâche spécialisée bien délimitée (ex. `scout-researcher`, `dev-builder`, `dev-ui`, `dev-ops`, `usage-auditor` ou `context-optimizer`).
+- **Équipe + revue (`devil-advocate` + `qa-verifier`)** : demande ambiguë, chantier multi-lots, refactor structurel ou changement à risque (config, routage, sécurité, UI critique).
+
 ## Flux de travail standard
 
 1. **Cadrage & Reformulation** (pour toute demande complexe ou ambiguë)
