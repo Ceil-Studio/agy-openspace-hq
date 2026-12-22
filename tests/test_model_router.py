@@ -284,17 +284,13 @@ class TestModelRouterPure(unittest.TestCase):
             "third_party": {"five_hour_remaining_pct": 0.0, "weekly_remaining_pct": 95.0},
         }
 
-        cases = [
+        pro_cases = [
             ("pro", None, "claude-opus-5-5-high"),
             ("pro", "xhigh", "claude-opus-5-5-high"),
             ("pro", "medium", "claude-opus-5-5-medium"),
             ("pro", "none", "claude-opus-5-5-low"),
-            ("inherit", None, "claude-sonnet-5-5-high"),
-            ("flash", None, "claude-sonnet-5-5-medium"),
-            ("flash", "xhigh", "claude-sonnet-5-5-high"),
-            ("flash_lite", None, "claude-sonnet-5-5-low"),
         ]
-        for tier, eff, expected in cases:
+        for tier, eff, expected in pro_cases:
             res = model_router.resolve_effective_model(
                 requested_model="auto",
                 agent_tier=tier,
@@ -309,6 +305,37 @@ class TestModelRouterPure(unittest.TestCase):
             self.assertEqual(res["mode"], "auto")
             self.assertEqual(res["fallback_reason"], "")
 
+        # P1+P2: non-pro tiers route directly to Gemini even when 3P quota is available
+        tier_catalog = model_router.parse_agy_models_output("\n".join([
+            "gemini-helium-high\tGemini Helium (High)",
+            "gemini-helium-medium\tGemini Helium (Medium)",
+            "gemini-helium-low\tGemini Helium (Low)",
+            "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+            "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+            "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+            "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+        ]))
+        gemini_tier_cases = [
+            ("inherit", None, "gemini-helium-medium"),
+            ("flash", None, "gemini-4-carbon-medium"),
+            ("flash", "xhigh", "gemini-4-carbon-medium"),
+            ("flash_lite", None, "gemini-4-hydrogen-low"),
+        ]
+        for tier, eff, expected in gemini_tier_cases:
+            res = model_router.resolve_effective_model(
+                requested_model="auto",
+                agent_tier=tier,
+                effort=eff,
+                quota=q_ok,
+                models=tier_catalog,
+                settings_model_label="Gemini Helium (XHigh)",
+            )
+            self.assertEqual(res["model"], expected, f"tier={tier} effort={eff}")
+            self.assertIsNone(res["effort"])
+            self.assertEqual(res["provider"], "gemini")
+            self.assertEqual(res["mode"], "auto")
+            self.assertEqual(res["fallback_reason"], "tier_gemini")
+
         # GPT extensibility when Claude is absent
         gpt_only = model_router.parse_agy_models_output("gpt-5-medium\tGPT-5 (Medium)\n")
         res_gpt = model_router.resolve_effective_model(
@@ -317,12 +344,12 @@ class TestModelRouterPure(unittest.TestCase):
         self.assertEqual(res_gpt["model"], "gpt-5-medium")
         self.assertEqual(res_gpt["label"], "3P · GPT-5 M")
 
-        # Fresh launch fallback -> model=None, keeps requested effort
+        # Fresh launch fallback -> resolves explicit Gemini model matching tier/effort
         res_fresh_fb = model_router.resolve_effective_model(
             agent_tier="pro", effort="low", quota=q_ex, models=catalog, settings_model_label="Gemini Helium (XHigh)"
         )
-        self.assertIsNone(res_fresh_fb["model"])
-        self.assertEqual(res_fresh_fb["effort"], "low")
+        self.assertEqual(res_fresh_fb["model"], "gemini-helium-low")
+        self.assertIsNone(res_fresh_fb["effort"])
         self.assertEqual(res_fresh_fb["provider"], "gemini")
         self.assertEqual(res_fresh_fb["fallback_reason"], "quota_5h_exhausted")
 

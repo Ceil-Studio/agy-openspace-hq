@@ -155,7 +155,7 @@ class TestTelemetryHelpers(unittest.TestCase):
             self.assertEqual(u["cache_hit_pct"], 75.0)
             self.assertEqual(u["level"], "frugal")
             self.assertEqual(set(u["by_model"].keys()), {"gemini-helium-xhigh", "gemini-flash"})
-            self.assertEqual(u["roster_models"]["flash_lite"], 2)
+            self.assertEqual(u["roster_models"]["flash_lite"], 3)
 
     def test_parse_agy_usage_json_and_countdown(self) -> None:
         raw = json.dumps({

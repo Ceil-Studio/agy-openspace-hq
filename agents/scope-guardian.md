@@ -1,7 +1,7 @@
 ---
 name: scope-guardian
 description: "Théo Moreau — Gardien du périmètre & Anti-sur-ingénierie. Remet en question les reformulations et les plans d'architecture pour supprimer le superflu et garder la solution la plus simple qui marche."
-model: flash
+model: flash_lite_lite
 mainAgent: true
 subagent: true
 tools:

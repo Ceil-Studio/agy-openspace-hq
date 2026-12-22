@@ -57,6 +57,7 @@ _ROUTING_REASON_LABELS: dict[str, str] = {
     "quota_stale_reset_passed": "cache obsolète",
     "quota_stale_exhausted": "cache épuisé",
     "forced_gemini": "forcé Gemini",
+    "tier_gemini": "économie 3P",
     "invalid_model_id": "ID invalide",
     "no_third_party_model": "aucun modèle 3P",
 }
@@ -82,7 +83,7 @@ _EFFORT_SHORT = {"none": "N", "low": "L", "medium": "M", "high": "H", "xhigh": "
 _CLI_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 _TIER_PREFS: dict[str, tuple[tuple[str, ...], str]] = {
     "pro": (("claude-opus", "gpt", "claude-sonnet"), "high"),
-    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "high"),
+    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "medium"),
     "flash": (("claude-sonnet", "gpt", "claude-opus"), "medium"),
     "flash_lite": (("claude-sonnet", "gpt", "claude-opus"), "low"),
 }
@@ -510,6 +511,13 @@ _GEMINI_FALLBACK_PREFS: tuple[str, ...] = (
     "gemini-4-hydrogen",
 )
 
+_GEMINI_TIER_PREFS: dict[str, tuple[str, ...]] = {
+    "pro": ("gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
+    "inherit": ("gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
+    "flash": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-neon"),
+    "flash_lite": ("gemini-4-hydrogen", "gemini-helium", "gemini-4-carbon", "gemini-4-neon"),
+}
+
 
 def _select_gemini_model(catalog: list[dict[str, str]], tier: str, effort: str | None) -> str | None:
     gem_models = [m for m in catalog if model_provider(m.get("id")) == "gemini"]
@@ -518,6 +526,7 @@ def _select_gemini_model(catalog: list[dict[str, str]], tier: str, effort: str |
     regular = [m for m in gem_models if "orchestrator" not in str(m.get("id") or "")]
     pool = regular if regular else gem_models
     _prefs, default_eff = _TIER_PREFS.get(tier, _TIER_PREFS["inherit"])
+    tier_prefixes = _GEMINI_TIER_PREFS.get(tier, _GEMINI_FALLBACK_PREFS)
     req_eff = (effort or "").strip().lower()
     if not req_eff or req_eff == "auto":
         target_eff = default_eff
@@ -527,7 +536,7 @@ def _select_gemini_model(catalog: list[dict[str, str]], tier: str, effort: str |
         target_eff = req_eff if req_eff in _EFFORT_RANK else default_eff
     target_rank = _EFFORT_RANK.get(target_eff, 2)
 
-    for prefix in _GEMINI_FALLBACK_PREFS:
+    for prefix in tier_prefixes:
         cands = [m for m in pool if str(m.get("id") or "").startswith(f"{prefix}-") or m.get("id") == prefix]
         if not cands:
             continue
@@ -646,7 +655,10 @@ def resolve_effective_model(
             return _pack("manual", req, cli_eff, model_provider(req), short_model_label(req), "")
         extra_reason = "invalid_model_id"
 
-    want_tp = force_provider != "gemini" and (force_provider == "third_party" or bool(tp_status["available"]))
+    tier_allows_tp = tier == "pro"
+    want_tp = force_provider != "gemini" and (
+        force_provider == "third_party" or (bool(tp_status["available"]) and tier_allows_tp)
+    )
     if want_tp:
         picked = _select_third_party_model(catalog, tier, raw_eff or None)
         if picked:
@@ -655,15 +667,18 @@ def resolve_effective_model(
     if force_provider == "gemini" or prev_model_provider == "third_party":
         out_model = _resolve_explicit_gemini()
     else:
-        src_def, mapped_def = _settings_src_and_mapped()
-        out_model = _select_gemini_model(catalog, tier, raw_eff or None) if _is_settings_third_party(src_def, mapped_def) else None
+        out_model = _select_gemini_model(catalog, tier, raw_eff or None)
     if force_provider == "gemini":
         reason = "forced_gemini"
+    elif not tier_allows_tp and tp_status["available"]:
+        reason = "tier_gemini"
     elif tp_status["reason"] != "ok":
         reason = tp_status["reason"]
     else:
         reason = extra_reason or "no_third_party_model"
-    label = "Gemini (repli)" if reason != "forced_gemini" else (short_model_label(out_model) if out_model else "Gemini")
+    label = (
+        short_model_label(out_model) if out_model else "Gemini"
+    ) if reason in ("forced_gemini", "tier_gemini") else "Gemini (repli)"
     return _pack("auto", out_model, cli_eff, "gemini", label, reason)
 
 

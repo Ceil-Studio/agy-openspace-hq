@@ -262,7 +262,7 @@
       "role": "Anti-Sur-Ingénierie",
       "short_role": "Périmètre",
       "room": "prompt_lab",
-      "model": "flash",
+      "model": "flash_lite",
       "color": "#fab387",
       "hair": "#3c3028",
       "skin": "#e8bc9a",
