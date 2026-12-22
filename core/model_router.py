@@ -82,9 +82,9 @@ _EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 
 _EFFORT_SHORT = {"none": "N", "low": "L", "medium": "M", "high": "H", "xhigh": "XH", "max": "MAX"}
 _CLI_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 _TIER_PREFS: dict[str, tuple[tuple[str, ...], str]] = {
-    "pro": (("claude-opus", "gpt", "claude-sonnet"), "high"),
-    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "medium"),
-    "flash": (("claude-sonnet", "gpt", "claude-opus"), "medium"),
+    "pro": (("claude-opus", "gpt", "claude-sonnet"), "low"),
+    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "low"),
+    "flash": (("claude-sonnet", "gpt", "claude-opus"), "low"),
     "flash_lite": (("claude-sonnet", "gpt", "claude-opus"), "low"),
 }
 
@@ -512,10 +512,10 @@ _GEMINI_FALLBACK_PREFS: tuple[str, ...] = (
 )
 
 _GEMINI_TIER_PREFS: dict[str, tuple[str, ...]] = {
-    "pro": ("gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
-    "inherit": ("gemini-helium", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
-    "flash": ("gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "gemini-4-neon"),
-    "flash_lite": ("gemini-4-hydrogen", "gemini-helium", "gemini-4-carbon", "gemini-4-neon"),
+    "pro": ("gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
+    "inherit": ("gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
+    "flash": ("gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
+    "flash_lite": ("gemini-helium", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"),
 }
 
 
@@ -557,7 +557,7 @@ def short_model_label(model_id: str) -> str:
     if not mid or mid == "inconnu":
         return "Inconnu"
     if mid == "auto":
-        return "Auto (3P)"
+        return "Auto (Helium L)"
     if mid == "gemini":
         return "Gemini"
     m = _EFFORT_SUFFIX_RE.search(mid)
@@ -655,10 +655,8 @@ def resolve_effective_model(
             return _pack("manual", req, cli_eff, model_provider(req), short_model_label(req), "")
         extra_reason = "invalid_model_id"
 
-    tier_allows_tp = tier == "pro"
-    want_tp = force_provider != "gemini" and (
-        force_provider == "third_party" or (bool(tp_status["available"]) and tier_allows_tp)
-    )
+    # Helium-first policy: never auto-route to third-party models.
+    want_tp = force_provider == "third_party"
     if want_tp:
         picked = _select_third_party_model(catalog, tier, raw_eff or None)
         if picked:
@@ -670,7 +668,7 @@ def resolve_effective_model(
         out_model = _select_gemini_model(catalog, tier, raw_eff or None)
     if force_provider == "gemini":
         reason = "forced_gemini"
-    elif not tier_allows_tp and tp_status["available"]:
+    elif tp_status["available"]:
         reason = "tier_gemini"
     elif tp_status["reason"] != "ok":
         reason = tp_status["reason"]
@@ -735,7 +733,7 @@ def list_model_choices(models: list[dict[str, str]] | None = None) -> list[tuple
     """Return ordered (id, short_label, tooltip) options for UI selectors and CLI."""
     catalog = models if models is not None else get_cached_models()
     choices: list[tuple[str, str, str]] = [
-        ("auto", "Auto (3P)", "Priorité Claude/GPT avec repli automatique vers Gemini"),
+        ("auto", "Auto (Helium L)", "Gemini Helium (Low) par défaut — choix manuel pour 3P ou effort plus élevé"),
     ]
     for m in catalog:
         if model_provider(m.get("id")) == "third_party":

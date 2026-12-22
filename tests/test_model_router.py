@@ -285,7 +285,7 @@ class TestModelRouterPure(unittest.TestCase):
         }
 
         pro_cases = [
-            ("pro", None, "claude-opus-5-5-high"),
+            ("pro", None, "claude-opus-5-5-low"),
             ("pro", "xhigh", "claude-opus-5-5-high"),
             ("pro", "medium", "claude-opus-5-5-medium"),
             ("pro", "none", "claude-opus-5-5-low"),
@@ -297,6 +297,7 @@ class TestModelRouterPure(unittest.TestCase):
                 effort=eff,
                 quota=q_ok,
                 models=catalog,
+                force_provider="third_party",
                 settings_model_label="Gemini Helium (XHigh)",
             )
             self.assertEqual(res["model"], expected, f"tier={tier} effort={eff}")
@@ -305,7 +306,7 @@ class TestModelRouterPure(unittest.TestCase):
             self.assertEqual(res["mode"], "auto")
             self.assertEqual(res["fallback_reason"], "")
 
-        # P1+P2: non-pro tiers route directly to Gemini even when 3P quota is available
+        # Helium-first policy: auto never routes to 3P; all tiers default to gemini-helium-low
         tier_catalog = model_router.parse_agy_models_output("\n".join([
             "gemini-helium-high\tGemini Helium (High)",
             "gemini-helium-medium\tGemini Helium (Medium)",
@@ -316,10 +317,11 @@ class TestModelRouterPure(unittest.TestCase):
             "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
         ]))
         gemini_tier_cases = [
-            ("inherit", None, "gemini-helium-medium"),
-            ("flash", None, "gemini-4-carbon-medium"),
-            ("flash", "xhigh", "gemini-4-carbon-medium"),
-            ("flash_lite", None, "gemini-4-hydrogen-low"),
+            ("pro", None, "gemini-helium-low"),
+            ("inherit", None, "gemini-helium-low"),
+            ("flash", None, "gemini-helium-low"),
+            ("flash", "xhigh", "gemini-helium-high"),
+            ("flash_lite", None, "gemini-helium-low"),
         ]
         for tier, eff, expected in gemini_tier_cases:
             res = model_router.resolve_effective_model(
@@ -336,10 +338,14 @@ class TestModelRouterPure(unittest.TestCase):
             self.assertEqual(res["mode"], "auto")
             self.assertEqual(res["fallback_reason"], "tier_gemini")
 
-        # GPT extensibility when Claude is absent
+        # GPT extensibility when Claude is absent (explicit force_provider="third_party")
         gpt_only = model_router.parse_agy_models_output("gpt-5-medium\tGPT-5 (Medium)\n")
         res_gpt = model_router.resolve_effective_model(
-            agent_tier="pro", quota=q_ok, models=gpt_only, settings_model_label=""
+            agent_tier="pro",
+            quota=q_ok,
+            models=gpt_only,
+            force_provider="third_party",
+            settings_model_label="",
         )
         self.assertEqual(res_gpt["model"], "gpt-5-medium")
         self.assertEqual(res_gpt["label"], "3P · GPT-5 M")
@@ -428,13 +434,14 @@ class TestModelRouterPure(unittest.TestCase):
         self.assertEqual(res_auto_ex_from_tp["provider"], "gemini")
         self.assertTrue((res_auto_ex_from_tp["model"] or "").startswith("gemini-"))
 
-        # Invalid model ID -> falls back to auto with fallback_reason="invalid_model_id" when 3P available
+        # Invalid model ID -> falls back to auto (gemini-helium-low) with tier_gemini when 3P available
         res_inv = model_router.resolve_effective_model(
             requested_model="bad model!!", agent_tier="pro", quota=q_ok, models=catalog
         )
         self.assertEqual(res_inv["mode"], "auto")
-        self.assertEqual(res_inv["model"], "claude-opus-5-5-high")
-        self.assertEqual(res_inv["fallback_reason"], "invalid_model_id")
+        self.assertEqual(res_inv["model"], "gemini-helium-low")
+        self.assertEqual(res_inv["provider"], "gemini")
+        self.assertEqual(res_inv["fallback_reason"], "tier_gemini")
 
         # Invalid model ID with 3P exhausted -> preserves quota reason (does not mask it)
         res_inv_ex = model_router.resolve_effective_model(
@@ -460,7 +467,7 @@ class TestModelRouterPure(unittest.TestCase):
         )
         self.assertEqual(
             model_router.format_routing_line(None, quota=q_ok, models=catalog),
-            "Routage auto : 3P · Opus H (3P dispo)",
+            "Routage auto : Gemini · Helium L (3P dispo)",
         )
         self.assertEqual(model_router.format_routing_line({}, quota=None), "")
         self.assertEqual(model_router.format_routing_line(None, quota={"ok": False}), "")
@@ -513,6 +520,9 @@ class TestModelRouterPure(unittest.TestCase):
         catalog = model_router.parse_agy_models_output(SAMPLE_AGY_MODELS)
         choices = model_router.list_model_choices(catalog)
         self.assertEqual(choices[0][0], "auto")
+        self.assertEqual(choices[0][1], "Auto (Helium L)")
+        self.assertIn("Gemini Helium (Low)", choices[0][2])
+        self.assertEqual(model_router.short_model_label("auto"), "Auto (Helium L)")
         self.assertTrue(any(cid == "gemini" for cid, _, _ in choices))
         self.assertTrue(any(cid == "gpt-5-medium" for cid, _, _ in choices))
 
@@ -1037,7 +1047,7 @@ class TestChatClientAndTelemetryRouting(unittest.TestCase):
         self.assertEqual(enriched["third_party_5h_pace"]["pace"], "warn")
         self.assertEqual(enriched["third_party_7d_pace"]["pace"], "ok")
         self.assertTrue(enriched["routing"]["available"])
-        self.assertEqual(enriched["routing"]["recommended_model"], "claude-opus-5-5-high")
+        self.assertEqual(enriched["routing"]["recommended_model"], "gemini-helium-low")
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
@@ -1068,7 +1078,7 @@ class TestChatClientAndTelemetryRouting(unittest.TestCase):
             with patch.object(telemetry, "WAYBAR_CACHE_PATH", tpath / "waybar_cache.json"):
                 wb = telemetry.write_waybar_cache(snap)
             self.assertIn("Quotas Claude/GPT : 5h 40% (Tendu", wb["tooltip"])
-            self.assertIn("Routage auto : 3P · Opus H (3P dispo)", wb["tooltip"])
+            self.assertIn("Routage auto : Gemini · Helium L (3P dispo)", wb["tooltip"])
 
             # Non-finite third-party percentages in write_waybar_cache render as n/a without pace suffix
             snap_bad = {

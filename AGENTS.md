@@ -17,6 +17,7 @@ Ce workspace héberge le réseau d'agents et de sous-agents **AGY OpenSpace** pi
 4. **Revue contradictoire & Vérification**
    - `devil-advocate` (Marcus) remet en question les décisions d'archi, de sécurité et de code (`APPROUVÉ` / `À CORRIGER` / `BLOQUÉ`).
    - `qa-verifier` (Chloé) exécute tests, contrôles syntaxiques et vérifications visuelles.
+   - **Règle bloquante** : aucune modification (y compris libellé UI, config ou routage) n'est validée ni livrée sans passage effectif par les tests et un verdict `PASS` de `qa-verifier`.
 5. **Contexte, Mémoire & Observatoire Usage**
    - `context-optimizer` (Iris) surveille la taille du contexte et recommande la compaction ou le découpage en sous-agents.
    - `memory-scribe` (Victor) rédige des fiches courtes de reprise (`handoff`).
