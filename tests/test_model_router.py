@@ -1042,7 +1042,15 @@ class TestChatClientAndTelemetryRouting(unittest.TestCase):
             "gemini": {"five_hour_remaining_pct": 80.0, "five_hour_reset_in": "2h30", "weekly_remaining_pct": 70.0, "weekly_reset_in": "3j12h"},
             "third_party": {"five_hour_remaining_pct": 40.0, "five_hour_reset_in": "2h30", "weekly_remaining_pct": 90.0, "weekly_reset_in": "5j00h"},
         }
-        with patch.object(telemetry, "get_cached_quota", return_value=fake_quota):
+        # Fixed catalog: the result must not depend on the models cached on this machine
+        catalog = model_router.parse_agy_models_output("\n".join([
+            "gemini-helium-high\tGemini Helium (High)",
+            "gemini-helium-low\tGemini Helium (Low)",
+        ]))
+        with (
+            patch.object(telemetry, "get_cached_quota", return_value=fake_quota),
+            patch.object(model_router, "get_cached_models", return_value=catalog),
+        ):
             enriched = telemetry._enrich_usage_quota_and_pace({"subagent_calls": 2})
         self.assertEqual(enriched["third_party_5h_pace"]["pace"], "warn")
         self.assertEqual(enriched["third_party_7d_pace"]["pace"], "ok")
