@@ -1,7 +1,7 @@
 ---
 name: qa-verifier
 description: "Chloé Dubois — Ingénieure Tests & Vérification. Exécute les tests automatisés, checks syntaxiques, smoke tests et vérifications visuelles pour prouver factuellement que le livrable fonctionne."
-model: pro
+model: flash
 mainAgent: true
 subagent: true
 commandExecutionPolicy: auto
