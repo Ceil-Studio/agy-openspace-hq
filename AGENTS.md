@@ -4,9 +4,10 @@ Ce workspace héberge le réseau d'agents et de sous-agents **AGY OpenSpace** pi
 
 ## Grille de triage (avant toute délégation)
 
-Décision prise **directement par le CEO (`ceo`)**, sans sous-agent de triage intermédiaire. **Règle absolue** : toute demande est obligatoirement déléguée à au moins un sous-agent spécialisé (aucune exécution directe sans sous-agent), et **toute** demande ou modification passe par une vérification effective de `qa-verifier` (Chloé) avant livraison.
+Décision prise **directement par le CEO (`ceo`)**, sans sous-agent de triage intermédiaire. **Règle** : prendre le chemin le plus court qui donne un résultat fiable. Toute **modification** de code ou de configuration passe par une vérification effective de `qa-verifier` (Chloé) avant livraison.
 
-- **1 sous-agent ciblé + `qa-verifier`** : demande simple, question factuelle, diagnostic ou tâche spécialisée bien délimitée (ex. `scout-researcher`, `dev-builder`, `dev-ui`, `dev-ops`, `usage-auditor` ou `context-optimizer`), puis vérification systématique par `qa-verifier` (Chloé).
+- **Réponse directe du CEO, sans sous-agent** : question, explication, ou lecture et diagnostic courts, sans modification.
+- **1 sous-agent ciblé** : recherche ou diagnostic long, ou tâche spécialisée bien délimitée (ex. `scout-researcher`, `dev-builder`, `dev-ui`, `dev-ops`, `usage-auditor` ou `context-optimizer`). Vérification par `qa-verifier` (Chloé) dès que du code ou une configuration change.
 - **Équipe + revue (`devil-advocate` + `qa-verifier`)** : demande ambiguë, chantier multi-lots, refactor structurel ou changement à risque (config, routage, sécurité, UI critique).
 
 ## Flux de travail standard
