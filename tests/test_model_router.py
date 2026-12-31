@@ -285,7 +285,7 @@ class TestModelRouterPure(unittest.TestCase):
         }
 
         pro_cases = [
-            ("pro", None, "claude-opus-5-5-low"),
+            ("pro", None, "claude-opus-5-5-high"),
             ("pro", "xhigh", "claude-opus-5-5-high"),
             ("pro", "medium", "claude-opus-5-5-medium"),
             ("pro", "none", "claude-opus-5-5-low"),
@@ -306,7 +306,7 @@ class TestModelRouterPure(unittest.TestCase):
             self.assertEqual(res["mode"], "auto")
             self.assertEqual(res["fallback_reason"], "")
 
-        # Helium-first policy: auto never routes to 3P; all tiers default to gemini-helium-low
+        # Helium-first policy: auto never routes to 3P; default effort follows the tier (pro=high, inherit=medium)
         tier_catalog = model_router.parse_agy_models_output("\n".join([
             "gemini-helium-high\tGemini Helium (High)",
             "gemini-helium-medium\tGemini Helium (Medium)",
@@ -317,8 +317,9 @@ class TestModelRouterPure(unittest.TestCase):
             "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
         ]))
         gemini_tier_cases = [
-            ("pro", None, "gemini-helium-low"),
-            ("inherit", None, "gemini-helium-low"),
+            ("pro", None, "gemini-helium-high"),
+            ("pro", "low", "gemini-helium-low"),
+            ("inherit", None, "gemini-helium-medium"),
             ("flash", None, "gemini-helium-low"),
             ("flash", "xhigh", "gemini-helium-high"),
             ("flash_lite", None, "gemini-helium-low"),
@@ -434,7 +435,8 @@ class TestModelRouterPure(unittest.TestCase):
         self.assertEqual(res_auto_ex_from_tp["provider"], "gemini")
         self.assertTrue((res_auto_ex_from_tp["model"] or "").startswith("gemini-"))
 
-        # Invalid model ID -> falls back to auto (gemini-helium-low) with tier_gemini when 3P available
+        # Invalid model ID -> falls back to auto with tier_gemini when 3P available
+        # (this catalog has no Helium High/Medium, so pro picks the closest lower effort: Low)
         res_inv = model_router.resolve_effective_model(
             requested_model="bad model!!", agent_tier="pro", quota=q_ok, models=catalog
         )
@@ -520,9 +522,9 @@ class TestModelRouterPure(unittest.TestCase):
         catalog = model_router.parse_agy_models_output(SAMPLE_AGY_MODELS)
         choices = model_router.list_model_choices(catalog)
         self.assertEqual(choices[0][0], "auto")
-        self.assertEqual(choices[0][1], "Auto (Helium L)")
-        self.assertIn("Gemini Helium (Low)", choices[0][2])
-        self.assertEqual(model_router.short_model_label("auto"), "Auto (Helium L)")
+        self.assertEqual(choices[0][1], "Auto (Helium)")
+        self.assertIn("Gemini Helium", choices[0][2])
+        self.assertEqual(model_router.short_model_label("auto"), "Auto (Helium)")
         self.assertTrue(any(cid == "gemini" for cid, _, _ in choices))
         self.assertTrue(any(cid == "gpt-5-medium" for cid, _, _ in choices))
 
@@ -1055,7 +1057,7 @@ class TestChatClientAndTelemetryRouting(unittest.TestCase):
         self.assertEqual(enriched["third_party_5h_pace"]["pace"], "warn")
         self.assertEqual(enriched["third_party_7d_pace"]["pace"], "ok")
         self.assertTrue(enriched["routing"]["available"])
-        self.assertEqual(enriched["routing"]["recommended_model"], "gemini-helium-low")
+        self.assertEqual(enriched["routing"]["recommended_model"], "gemini-helium-high")
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
@@ -1086,7 +1088,7 @@ class TestChatClientAndTelemetryRouting(unittest.TestCase):
             with patch.object(telemetry, "WAYBAR_CACHE_PATH", tpath / "waybar_cache.json"):
                 wb = telemetry.write_waybar_cache(snap)
             self.assertIn("Quotas Claude/GPT : 5h 40% (Tendu", wb["tooltip"])
-            self.assertIn("Routage auto : Gemini · Helium L (3P dispo)", wb["tooltip"])
+            self.assertIn("Routage auto : Gemini · Helium H (3P dispo)", wb["tooltip"])
 
             # Non-finite third-party percentages in write_waybar_cache render as n/a without pace suffix
             snap_bad = {
