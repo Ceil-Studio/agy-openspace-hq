@@ -82,8 +82,8 @@ _EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 
 _EFFORT_SHORT = {"none": "N", "low": "L", "medium": "M", "high": "H", "xhigh": "XH", "max": "MAX"}
 _CLI_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 _TIER_PREFS: dict[str, tuple[tuple[str, ...], str]] = {
-    "pro": (("claude-opus", "gpt", "claude-sonnet"), "low"),
-    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "low"),
+    "pro": (("claude-opus", "gpt", "claude-sonnet"), "high"),
+    "inherit": (("claude-sonnet", "gpt", "claude-opus"), "medium"),
     "flash": (("claude-sonnet", "gpt", "claude-opus"), "low"),
     "flash_lite": (("claude-sonnet", "gpt", "claude-opus"), "low"),
 }
@@ -557,7 +557,7 @@ def short_model_label(model_id: str) -> str:
     if not mid or mid == "inconnu":
         return "Inconnu"
     if mid == "auto":
-        return "Auto (Helium L)"
+        return "Auto (Helium)"
     if mid == "gemini":
         return "Gemini"
     m = _EFFORT_SUFFIX_RE.search(mid)
@@ -733,7 +733,7 @@ def list_model_choices(models: list[dict[str, str]] | None = None) -> list[tuple
     """Return ordered (id, short_label, tooltip) options for UI selectors and CLI."""
     catalog = models if models is not None else get_cached_models()
     choices: list[tuple[str, str, str]] = [
-        ("auto", "Auto (Helium L)", "Gemini Helium (Low) par défaut — choix manuel pour 3P ou effort plus élevé"),
+        ("auto", "Auto (Helium)", "Gemini Helium, effort selon le rôle (High pour pro, Medium pour inherit) — choix manuel pour 3P"),
     ]
     for m in catalog:
         if model_provider(m.get("id")) == "third_party":
